@@ -17,6 +17,7 @@ Certification splits capabilities into two groups by what depends on them: **req
 A production backend certified as full `Storage` MUST support:
 
 - `get`, `put`, `delete`, `list` per the `Storage` interface (`packages/protocol/src/storage/types.ts`).
+- All-or-nothing `put`: a reader never observes a partial body, including after a crash or a cancelled request (see [Required storage semantics](sync-protocol.md#required-storage-semantics)).
 - `ifMatch` compare-and-swap on `put`.
 - `ifNoneMatch: "*"` create-only on `put`.
 - **Exactly-one-winner** under concurrent create-if-absent — the log-append commit relies on it.

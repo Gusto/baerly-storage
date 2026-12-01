@@ -120,7 +120,7 @@ describe("Writer create fate", () => {
     ).resolves.toBe(1);
   });
 
-  test.each(["unreadable-readback", "malformed-readback", "missing-readback"] as const)(
+  test.each(["unreadable-readback", "missing-readback"] as const)(
     "%s after a possibly durable create is non-retriable ambiguity, with no same-slot resend",
     async (fault) => {
       const storage = new CreateFateStorage(fault);
@@ -145,6 +145,42 @@ describe("Writer create fate", () => {
       expect(storage.attempts).toEqual([`${LOG_PREFIX}0.json`]);
     },
   );
+
+  test("a malformed readback after a possibly durable create refuses as a corrupt slot, with no same-slot resend", async () => {
+    // The readback is the slot's body as storage returns it. A body that
+    // does not decode is a corrupt slot: the writer reports it as such and
+    // never probes past it.
+    const storage = new CreateFateStorage("malformed-readback");
+    await createCurrentJson(storage, CURRENT_KEY, logStateCurrentJson());
+    await expect(insert(makeWriter(storage))).rejects.toMatchObject({
+      code: "InvalidResponse",
+      retriable: false,
+    });
+    expect(storage.attempts).toEqual([`${LOG_PREFIX}0.json`]);
+    await expect(storage.get(`${LOG_PREFIX}1.json`)).resolves.toBeNull();
+  });
+
+  test("a throttled create whose slot holds a corrupt body refuses as a corrupt slot", async () => {
+    const slot = `${LOG_PREFIX}0.json`;
+    class ThrottledCorruptSlotStorage extends MemoryStorage {
+      override async put(
+        key: string,
+        body: Uint8Array,
+        opts?: StoragePutOptions,
+      ): Promise<StoragePutResult> {
+        if (key === slot && isLogCreate(key, opts)) {
+          // A foreign body lands first; our create is throttled before applying.
+          await super.put(key, new TextEncoder().encode("{broken-json"));
+          throw new BaerlyError("NetworkError", "429 throttled", { cause: { notApplied: true } });
+        }
+        return super.put(key, body, opts);
+      }
+    }
+    const storage = new ThrottledCorruptSlotStorage();
+    await createCurrentJson(storage, CURRENT_KEY, logStateCurrentJson());
+    await expect(insert(makeWriter(storage))).rejects.toMatchObject({ code: "InvalidResponse" });
+    await expect(storage.get(`${LOG_PREFIX}1.json`)).resolves.toBeNull();
+  });
 
   test.each(["unavailable", "malformed"] as const)(
     "an initial visible 412 with %s readback cannot exclude hidden adapter sends",
@@ -179,11 +215,61 @@ describe("Writer create fate", () => {
       }
       const storage = new ForeignConflictStorage();
       await createCurrentJson(storage, CURRENT_KEY, logStateCurrentJson());
+      // An unreadable occupant leaves the fate unresolved; a malformed one
+      // is a corrupt slot, refused as such.
+      await expect(insert(makeWriter(storage))).rejects.toMatchObject(
+        failure === "unavailable"
+          ? { code: "AmbiguousCommit", _id: "one", retriable: false }
+          : { code: "InvalidResponse", retriable: false },
+      );
+    },
+  );
+
+  test.each([
+    ["another collection's entry", { collection: "other", seq: 0 }],
+    ["another slot's entry", { collection: "tickets", seq: 7 }],
+  ] as const)(
+    "a 412 whose occupant is %s is a corrupt slot: no probe past it, no second create",
+    async (_label, identity) => {
+      const slot = `${LOG_PREFIX}0.json`;
+      class CorruptOccupantStorage extends MemoryStorage {
+        readonly creates: string[] = [];
+
+        override async put(
+          key: string,
+          body: Uint8Array,
+          opts?: StoragePutOptions,
+        ): Promise<StoragePutResult> {
+          if (isLogCreate(key, opts)) {
+            this.creates.push(key);
+            if (key === slot) {
+              // A body no writer of this collection stored at this slot:
+              // valid JSON with a writer identity, so only validation
+              // tells it from a peer's commit.
+              const occupant: LogEntry = {
+                lsn: "2c12m29vv_peer_7vvvvvvvvvv",
+                commit_ts: "2026-08-01T00:00:00.000Z",
+                op: "I",
+                doc_id: "peer",
+                session: "peer",
+                after: { _id: "peer" },
+                ...identity,
+              };
+              await super.put(key, new TextEncoder().encode(JSON.stringify(occupant)));
+              throw new BaerlyError("WriteConflict", "412 precondition failed");
+            }
+          }
+          return super.put(key, body, opts);
+        }
+      }
+      const storage = new CorruptOccupantStorage();
+      await createCurrentJson(storage, CURRENT_KEY, logStateCurrentJson());
       await expect(insert(makeWriter(storage))).rejects.toMatchObject({
-        code: "AmbiguousCommit",
-        _id: "one",
+        code: "InvalidResponse",
         retriable: false,
       });
+      expect(storage.creates).toEqual([slot]);
+      await expect(storage.get(`${LOG_PREFIX}1.json`)).resolves.toBeNull();
     },
   );
 
@@ -675,7 +761,7 @@ describe("Writer create fate", () => {
   test.each(
     [null, {}, [], 0, "foreign", { session: "INTRUDR0" }].map((occupant) => ({ occupant })),
   )(
-    "structurally malformed JSON %j cannot resolve a possibly durable send as foreign",
+    "structurally malformed JSON %j is a corrupt slot, never resolved as foreign",
     async ({ occupant }) => {
       class MalformedJsonOccupantStorage extends CreateFateStorage {
         override async get(
@@ -695,7 +781,7 @@ describe("Writer create fate", () => {
       await expect(
         Db.create({ storage, app: "test", tenant: "t" }).collection("tickets").count(),
       ).resolves.toBe(1);
-      expect(failure).toMatchObject({ code: "AmbiguousCommit", _id: "one", retriable: false });
+      expect(failure).toMatchObject({ code: "InvalidResponse", retriable: false });
       expect(storage.attempts).toEqual([`${LOG_PREFIX}0.json`]);
     },
   );

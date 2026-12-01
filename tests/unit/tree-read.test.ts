@@ -1134,7 +1134,9 @@ describe("stored data", () => {
   test.each(["U", "D"])("a later %s supersedes a malformed tail post-image", async (op) => {
     const bucket = await deepBucket();
     const before = readScan(bucket.view());
-    await putRawEntry(bucket, bucket.tail, { op: "U", doc_id: "n05", after: null });
+    // A post-image under another `_id` is well-formed as a log entry, so a
+    // later entry supersedes it; a shape-corrupt one would refuse the read.
+    await putRawEntry(bucket, bucket.tail, { op: "U", doc_id: "n05", after: { _id: "n06" } });
     const replacement = { _id: "n05", value: "replaced" };
     await putRawEntry(bucket, bucket.tail + 1, {
       op,
@@ -1154,26 +1156,21 @@ describe("stored data", () => {
     );
   });
 
-  test("the tail skips another collection's entries, an I or U without after, and an entry without doc_id", async () => {
-    const bucket = await deepBucket();
-    const before = readScan(bucket.view());
-    const raw: readonly Record<string, unknown>[] = [
-      { op: "D", collection: "other", doc_id: "n05" },
+  test.each([
+    ["a D for another collection", { op: "D", collection: "other", doc_id: "n05" }],
+    [
+      "an I for another collection",
       { op: "I", collection: "other", doc_id: "n05a", after: { _id: "n05a" } },
-      { op: "U", doc_id: "n06" },
-      { op: "I", doc_id: "n06a" },
-      { op: "I", after: { _id: "n07a" } },
-    ];
-    for (const [i, fields] of raw.entries()) {
-      await putRawEntry(bucket, bucket.tail + i, fields);
-    }
+    ],
+    ["a U without after", { op: "U", doc_id: "n06" }],
+    ["an I without after", { op: "I", doc_id: "n06a" }],
+    ["an entry without doc_id", { op: "I", after: { _id: "n07a" } }],
+  ])("%s in the tail is a corrupt slot that refuses every read", async (_, fields) => {
+    const bucket = await deepBucket();
+    await putRawEntry(bucket, bucket.tail, fields);
     const target = instrument(bucket, SMALL).target();
-    await expect(readTreeScan(target)).resolves.toEqual(before);
-    await expect(countTree(target)).resolves.toBe(before.length);
-    await expect(readTreePoint(target, "n05")).resolves.toEqual({ _id: "n05" });
-    await expect(readTreePoint(target, "n06")).resolves.toEqual({ _id: "n06" });
-    for (const id of ["n05a", "n06a", "n07a"]) {
-      await expect(readTreePoint(target, id)).resolves.toBeUndefined();
+    for (const [, read] of READ_SHAPES) {
+      await expect(read(target)).rejects.toMatchObject({ code: "InvalidResponse" });
     }
   });
 

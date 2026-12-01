@@ -62,8 +62,6 @@ import {
   type MetricsRecorder,
   certifiedDeleteFloor,
   createCurrentJson,
-  decodeJsonBytes,
-  storedJsonParseError,
   encodeJsonBytes,
   logObjectKey,
   logSeqStartOf,
@@ -92,6 +90,7 @@ import {
   recordInsertReplay,
 } from "./doc-id.ts";
 import { assertKeyWithinLimit } from "./key-limit.ts";
+import { decodeLogObject, isCorruptLogObject } from "./log-entry-codec.ts";
 import { walkLogRange } from "./log-walk.ts";
 import { findLogTail, probeTailFrom } from "./log-tail.ts";
 import { tryAdoptOwnSessionLogEntry } from "./log-conflict-adoption.ts";
@@ -797,6 +796,11 @@ export class Writer {
               occupant = await this.#readLogOccupant(logEntryKey);
               decision = tryAdoptOwnSessionLogEntry({ self: entry, existing: occupant });
             } catch (error) {
+              if (isCorruptLogObject(error)) {
+                // The slot is occupied by a body no writer of this collection
+                // stored there: fail closed on it, never probe past it.
+                throw error;
+              }
               if (notApplied) {
                 // The adapter guarantees no attempt applied or can still
                 // apply. An empty, unreadable, or malformed slot cannot make
@@ -1215,7 +1219,7 @@ export class Writer {
    *
    * @throws BaerlyError code="WriteConflict" — a slot is missing, or the
    *   range exceeds the cap.
-   * @throws BaerlyError code="InvalidResponse" — a slot's body is not JSON.
+   * @throws BaerlyError code="InvalidResponse" — a slot is committed but corrupt.
    */
   async #readFoldedWindow(
     logPrefix: string,
@@ -1249,14 +1253,7 @@ export class Writer {
         if (got === null || got === undefined) {
           throw refuse(`was retired at seq ${chunk + i} before it could be checked`);
         }
-        try {
-          entries.push(decodeJsonBytes<LogEntry>(got.body));
-        } catch {
-          throw storedJsonParseError(
-            `${errorPrefix}: malformed log entry at ${keys[i]!}`,
-            got.body.byteLength,
-          );
-        }
+        entries.push(decodeLogObject(keys[i]!, got.body));
       }
     }
     return entries;
@@ -1265,26 +1262,17 @@ export class Writer {
   /**
    * Read the occupant of a slot whose committing create was rejected, with
    * one `Storage.get` (the adapter retries it; the Writer does not). A failed
-   * read, an empty slot, or an occupant without a writer identity throws:
-   * none of them proves the slot holds a foreign entry rather than a pending
-   * send of our own.
+   * read or an empty slot throws: neither proves the slot holds a peer's
+   * entry rather than a pending send of our own. A committed-but-corrupt
+   * occupant throws its `decodeLogObject` refusal, which the caller
+   * rethrows as-is; none of them is a lost race to probe past.
    */
   async #readLogOccupant(key: string): Promise<LogEntry> {
     const got = await this.#storage.get(key);
     if (got === null) {
       throw new BaerlyError("NotFound", `Writer: ${key} is empty after its create was rejected`);
     }
-    let existing: unknown;
-    try {
-      existing = decodeJsonBytes(got.body);
-    } catch {
-      throw storedJsonParseError(`Writer: malformed log occupant at ${key}`, got.body.byteLength);
-    }
-    if (!hasWriterIdentity(existing)) {
-      // Parsed JSON alone cannot establish a conflicting writer's identity.
-      throw new BaerlyError("InvalidResponse", `Writer: malformed log occupant at ${key}`);
-    }
-    return existing;
+    return decodeLogObject(key, got.body);
   }
 
   /**
@@ -1445,21 +1433,6 @@ const decideInsertTarget = (
     throw insertAlreadyExists(input.collection, input.docId);
   }
   return undefined;
-};
-
-/** `true` when a decoded log occupant carries the identity adoption compares. */
-const hasWriterIdentity = (value: unknown): value is LogEntry => {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const { session, seq } = value as { session?: unknown; seq?: unknown };
-  return (
-    typeof session === "string" &&
-    session.length > 0 &&
-    typeof seq === "number" &&
-    Number.isSafeInteger(seq) &&
-    seq >= 0
-  );
 };
 
 /**

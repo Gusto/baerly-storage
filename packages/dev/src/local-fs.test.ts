@@ -116,7 +116,10 @@ defineStorageConformanceSuite(
   async () => {
     const root = mkdtempSync(join(tmpdir(), "baerly-localfs-conformance-"));
     return {
-      storage: new LocalFsStorage({ root }),
+      // The list properties write hundreds of objects per test; with fsync
+      // on they exceed the 5 s timeout on macOS. `local-fs.fsync.test.ts`
+      // pins the default, durable path.
+      storage: new LocalFsStorage({ root, fsync: false }),
       teardown: async () => rmSync(root, { recursive: true, force: true }),
     };
   },

@@ -17,6 +17,7 @@ export {
   probeLogTail,
 } from "../db-read-seams.ts";
 export { withNosniff } from "../http/security-headers.ts";
+export { decodeLogObject } from "../log-entry-codec.ts";
 export { findLogTail, probeTailFrom } from "../log-tail.ts";
 export { walkLogRange } from "../log-walk.ts";
 export { validateOrThrow } from "../schema.ts";

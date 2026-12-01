@@ -539,16 +539,17 @@ describe("fold-stage0 frozen corpus: log compatibility contract", () => {
     expect(() => lsnParts(entries[5]!.lsn)).toThrowError(BaerlyError);
   });
 
-  test("readLogEntry trusts the stored body sequence when its object key diverges", async () => {
+  test("readLogEntry refuses a body whose sequence diverges from its object key", async () => {
+    // The frozen reader trusted the body's `seq` here. A body that names
+    // another slot is committed-but-corrupt (bit rot or a misplaced copy):
+    // every decode site now refuses it rather than fold it at slot 41.
     expect.hasAssertions();
     const storage = new MemoryStorage();
     const key = logObjectKey("compat/tickets", 41);
     await storage.put(key, await readFrozenFixtureBytes("log/key-body-sequence-divergent.json"), {
       contentType: "application/json",
     });
-    const entry = await readLogEntry(storage, key);
-    expect(entry.seq).toBe(8);
-    expect(entry.doc_id).toBe("key-body");
+    await expect(readLogEntry(storage, key)).rejects.toMatchObject({ code: "InvalidResponse" });
   });
 });
 

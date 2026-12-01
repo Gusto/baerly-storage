@@ -308,12 +308,11 @@ describe("contiguous prefix", () => {
 
   describe.each(["null", "5", '"s"', "[]"])("a log body %s", (body) => {
     const withBody = async (): Promise<Bucket> => {
+      // A writer refuses to commit past a corrupt slot, so the body
+      // replaces an entry already committed in the middle of the log.
       const b = openBucket();
-      await b.writer.commit([row("a", 1)]);
-      await b.bucket.put(logObjectKey(PREFIX, 1), new TextEncoder().encode(body), {
-        ifNoneMatch: "*",
-      });
-      await b.writer.commit([row("b", 2)]);
+      await b.writer.commit([row("a", 1), row("x", 9), row("b", 2)]);
+      await b.bucket.put(logObjectKey(PREFIX, 1), new TextEncoder().encode(body));
       return b;
     };
 
@@ -746,49 +745,6 @@ describe("invalid survivors and the look-ahead fallback", () => {
     await judge(b.storage, SMALL_LAYOUT, 1);
   });
 
-  /** The bucket's tree holds exactly `rows`, at `floor`. */
-  const expectRows = async (b: Bucket, rows: DocumentData[], floor: number): Promise<void> => {
-    const report = checkTreeImage({
-      image: await captureTreeImage(b.storage, PREFIX),
-      prefix: PREFIX,
-      layout: SMALL_LAYOUT,
-      expectedRows: rows,
-      expectedFloor: floor,
-    });
-    expect(report.violations).toEqual([]);
-  };
-
-  test("a non-string doc_id is its own row: the string of it does not supersede it", async () => {
-    const b = openBucket();
-    await b.writer.commit([row("a", 1)]);
-    await b.writer.appendRaw({ op: "I", doc_id: 5 as unknown as string, after: { _id: 5 } });
-    await b.writer.commit([row("5", 2)]);
-    await expect(fold(b, SMALL)).resolves.toMatchObject({
-      kind: "published",
-      foldEnd: 1,
-      stop: { reason: "invalid-entry", seq: 1 },
-    });
-  });
-
-  test("a delete of a non-string doc_id supersedes its invalid insert and deletes no string row", async () => {
-    const b = openBucket();
-    await b.writer.commit([row("5", 1)]);
-    await b.writer.appendRaw({ op: "I", doc_id: 5 as unknown as string, after: { _id: 5 } });
-    await b.writer.appendRaw({ op: "D", doc_id: 5 as unknown as string });
-    await b.writer.commit([row("a", 2)]);
-    const outcome = await fold(b, SMALL);
-    expect(outcome).toMatchObject({ kind: "published", foldEnd: 4 });
-    expect(outcome.kind === "published" && outcome.stop).toBeFalsy();
-    await expectRows(
-      b,
-      [
-        { _id: "5", n: 1 },
-        { _id: "a", n: 2 },
-      ],
-      4,
-    );
-  });
-
   test("a delete supersedes an invalid insert under an _id outside the domain", async () => {
     const b = openBucket();
     await b.writer.appendRaw({ op: "I", doc_id: "a\ud800", after: { _id: "a\ud800" } });
@@ -798,33 +754,29 @@ describe("invalid survivors and the look-ahead fallback", () => {
     await judge(b.storage, SMALL_LAYOUT, 3);
   });
 
-  test("entries the read path skips are folded past as no-ops", async () => {
-    const b = openBucket();
-    await b.writer.commit([row("a", 1)]);
-    await b.writer.appendRaw({ op: "I", collection: "other", doc_id: "q", after: { _id: "q" } });
-    await b.writer.commit([row("b", 2)]);
-    expectPublished(await fold(b, SMALL), 3);
-    await judge(b.storage, SMALL_LAYOUT, 3);
-  });
-
-  test("an I or U without a post-image is skipped, as the read path skips it", async () => {
-    // The logical oracle refuses such an entry, so this judges against the read path alone.
-    const b = openBucket();
-    await b.writer.commit([row("a", 1)]);
-    await b.writer.appendRaw({ op: "U", doc_id: "a" });
-    await b.writer.commit([row("b", 2)]);
-    expectPublished(await fold(b, SMALL), 3);
-    const readPath = new Map<string, DocumentData>();
-    foldLogEntriesOnto(readPath, await logEntries(b.storage), { collection: COLLECTION });
-    const report = checkTreeImage({
-      image: await captureTreeImage(b.storage, PREFIX),
-      prefix: PREFIX,
-      layout: SMALL_LAYOUT,
-      expectedRows: readPath.values(),
-      expectedFloor: 3,
-    });
-    expect(report.violations).toEqual([]);
-  });
+  test.each([
+    [
+      "another collection's entry",
+      { op: "I", collection: "other", doc_id: "q", after: { _id: "q" } },
+    ],
+    ["a U without a post-image", { op: "U", doc_id: "a" }],
+    ["an I with a non-string doc_id", { op: "I", doc_id: 5, after: { _id: 5 } }],
+    ["a D with a non-string doc_id", { op: "D", doc_id: 5 }],
+  ])(
+    "%s is a corrupt slot: the fold refuses with InvalidResponse and writes nothing",
+    async (_, fields) => {
+      const b = openBucket();
+      await b.writer.commit([row("a", 1)]);
+      await b.writer.appendRaw(fields as Partial<LogEntry>);
+      const before = b.counted.calls.put;
+      await expect(fold(b, SMALL)).rejects.toMatchObject({ code: "InvalidResponse" });
+      expect(b.counted.calls.put).toBe(before);
+      // No write commits past it either.
+      await expect(b.writer.commit([row("b", 2)])).rejects.toMatchObject({
+        code: "InvalidResponse",
+      });
+    },
+  );
 });
 
 describe("head changed under the fold", () => {
@@ -1581,7 +1533,7 @@ describe("budgets", () => {
           await writer.commit([row("a", 1)]);
           await foldTree({ storage, prefix: PREFIX });
         }
-        await writer.appendRaw({ op: "I", doc_id: "skip" });
+        await writer.appendRaw({ op: "D", doc_id: "skip" });
         faulty.worst = true;
         const before = faulty.attempts;
         const outcome = await foldTree({ storage, prefix: PREFIX, budget });

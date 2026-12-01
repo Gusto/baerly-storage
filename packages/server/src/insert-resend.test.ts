@@ -200,7 +200,7 @@ describe("insert resend: a first attempt that committed is recognized", () => {
   });
 });
 
-describe("insert resend: an unreadable range is AmbiguousCommit, never a re-insert", () => {
+describe("insert resend: unreadable or corrupt history refuses without re-inserting", () => {
   /** First attempt committed, a peer deleted it, and a fold absorbed both. */
   const committedDeletedFolded = async (): Promise<{ id: string; floor: number }> => {
     const id = uuidv7();
@@ -209,6 +209,41 @@ describe("insert resend: an unreadable range is AmbiguousCommit, never a re-inse
     await quiet(() => db.collection(COLL).delete(id));
     return { id, floor: await fold() };
   };
+
+  test.each(["missing fields", "wrong slot", "null"] as const)(
+    "a retained folded slot with %s refuses before acknowledging or re-inserting",
+    async (corruption) => {
+      const { id, floor } = await committedDeletedFolded();
+      const key = logObjectKey(PREFIX, floor - 1);
+      let corruptEntry: unknown = null;
+      if (corruption === "missing fields") {
+        corruptEntry = { commit_ts: "2000-01-01T00:00:00.000Z" };
+      } else if (corruption === "wrong slot") {
+        corruptEntry = {
+          op: "D",
+          collection: COLL,
+          doc_id: id,
+          session: "peer",
+          seq: floor + 1,
+          lsn: "peer-lsn",
+          commit_ts: new Date().toISOString(),
+        };
+      }
+      const body = encodeJsonBytes(corruptEntry);
+      await storage.put(key, body);
+      at(200);
+      const putSpy = vi.spyOn(storage, "put");
+
+      await expect(resend({ _id: id, title: "t" })).rejects.toMatchObject({
+        code: "InvalidResponse",
+        retriable: false,
+      });
+      expect(putSpy).not.toHaveBeenCalled();
+      await expect(storage.get(key)).resolves.toMatchObject({ body });
+      await expect(storage.get(logObjectKey(PREFIX, floor))).resolves.toBeNull();
+      await expect(db.collection(COLL).get(id)).resolves.toBeUndefined();
+    },
+  );
 
   test("(c) log retention deleted the range back to the mint", async () => {
     const { id, floor } = await committedDeletedFolded();

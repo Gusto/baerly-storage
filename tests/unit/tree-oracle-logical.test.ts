@@ -214,6 +214,19 @@ const crossCaseArb = foldCaseArbWith(
   ),
 );
 
+/**
+ * {@link crossCaseArb} without `foreign` entries, for checks over a stored
+ * log: an entry naming another collection is a corrupt slot that every
+ * storage decode refuses (`decodeLogObject`), so it never reaches a fold.
+ */
+const storedCaseArb = foldCaseArbWith(
+  fc.oneof(
+    { weight: 6, arbitrary: fc.constantFrom("I" as const, "U" as const) },
+    { weight: 2, arbitrary: fc.constant("D" as const) },
+    { weight: 1, arbitrary: fc.constant("alias" as const) },
+  ),
+);
+
 const bodyOf = (id: string, fields: Record<string, unknown>): DocumentData =>
   ({ _id: id, ...structuredClone(fields) }) as DocumentData;
 
@@ -941,7 +954,7 @@ describe("logical fold agrees with production", () => {
 
   // MemoryStorage keeps this in-process; a run seeds a fresh log and folds it
   // twice, the second time onto the first snapshot as a non-empty base.
-  fcTest.prop({ c: crossCaseArb }, { numRuns: 25 })(
+  fcTest.prop({ c: storedCaseArb }, { numRuns: 25 })(
     "compact(), folding to a target and then to the tail",
     async ({ c }) => {
       const entries = c.ops.map((op, seq) => entryOf(op, seq));

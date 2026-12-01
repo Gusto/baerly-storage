@@ -11,11 +11,10 @@ import {
   type Storage,
   BaerlyError,
   currentRequestLedger,
-  decodeJsonBytes,
   LOG_FORWARD_PROBE_CAP,
   logObjectKey,
-  storedJsonParseError,
 } from "@baerly/protocol";
+import { decodeLogObject } from "./log-entry-codec.ts";
 
 /** A forward probe's slot cap, and which bound set it. */
 export interface ForwardProbeCap {
@@ -60,21 +59,19 @@ export type TailProbeChunk =
       readonly kind: "exact";
       readonly tail: number;
       readonly entries: LogEntry[];
-      readonly complete: boolean;
     }
   | {
       readonly kind: "at-least";
       readonly lowerBound: number;
       readonly entries: LogEntry[];
-      readonly complete: boolean;
     };
 
 /**
  * Probe a bounded chunk of committed entries from `hint`. An occupied
  * chunk certifies only that the tail is at or past its exclusive bound.
- * Decode failures throw by default. With tolerant occupancy probing,
- * malformed slots remain occupied, `complete` becomes false, and probing
- * continues to the first missing slot or cap.
+ * Every occupied slot is decoded and validated (`decodeLogObject`); a
+ * committed-but-corrupt slot throws `InvalidResponse` and ends the probe,
+ * never counted as the tail or stepped over.
  *
  * With `stopOnRefusal`, a slot GET refused before it was sent (see
  * {@link isStorageRefusal}) ends the chunk instead of throwing: an
@@ -88,7 +85,6 @@ export const probeTailChunk = async (
   opts?: {
     signal?: AbortSignal;
     cap?: number;
-    tolerateMalformed?: boolean;
     /** Called with each occupied slot's stored body length before it is decoded; may throw to stop the probe. */
     onBody?: (bytes: number) => void;
     /** End the chunk at a refused slot GET rather than throw. */
@@ -98,7 +94,6 @@ export const probeTailChunk = async (
   const cap = opts?.cap ?? LOG_FORWARD_PROBE_CAP;
   const getOpts = opts?.signal !== undefined ? { signal: opts.signal } : undefined;
   const entries: LogEntry[] = [];
-  let complete = true;
   for (let i = 0; i < cap; i++) {
     const seq = hint + i;
     const key = logObjectKey(logPrefix, seq);
@@ -107,31 +102,17 @@ export const probeTailChunk = async (
       got = await storage.get(key, getOpts);
     } catch (error) {
       if (opts?.stopOnRefusal === true && isStorageRefusal(error)) {
-        return { kind: "at-least", lowerBound: seq, entries, complete };
+        return { kind: "at-least", lowerBound: seq, entries };
       }
       throw error;
     }
     if (got === null) {
-      return { kind: "exact", tail: seq, entries, complete };
+      return { kind: "exact", tail: seq, entries };
     }
     opts?.onBody?.(got.body.byteLength);
-    try {
-      entries.push(decodeJsonBytes<LogEntry>(got.body));
-    } catch {
-      if (opts?.tolerateMalformed === true) {
-        complete = false;
-        continue;
-      }
-      // A malformed body at an occupied slot is a protocol violation —
-      // surface it as InvalidResponse (the same code readLogEntry uses)
-      // rather than a raw SyntaxError leaking out of the probe.
-      throw storedJsonParseError(
-        `probeTailChunk: malformed log entry at ${key}`,
-        got.body.byteLength,
-      );
-    }
+    entries.push(decodeLogObject(key, got.body));
   }
-  return { kind: "at-least", lowerBound: hint + cap, entries, complete };
+  return { kind: "at-least", lowerBound: hint + cap, entries };
 };
 
 /**
@@ -220,7 +201,11 @@ export const probeReadTail = async (
  * First empty log seq at/after `hint` — the slot a new commit creates —
  * found by galloping search (`O(log gap)` GETs vs `probeTailFrom`'s
  * `O(gap)`). Used by the writer's per-commit tail-find, where `tail_hint`
- * can lag the true tail. Position only; no bodies.
+ * can lag the true tail. Returns a position only, but every slot it GETs
+ * is validated (`decodeLogObject`): a committed-but-corrupt slot throws
+ * `InvalidResponse` rather than read as occupied, so no write commits
+ * past it. Slots the gallop steps over unread are not checked here (that
+ * would cost GETs); a read or fold over them refuses instead.
  *
  * PRECONDITION: occupancy MUST be a dense prefix from `hint` (galloping
  * assumes monotone occupied→empty; a hole ABOVE `hint` would be skipped
@@ -234,8 +219,15 @@ export const findLogTail = async (
   opts?: { signal?: AbortSignal },
 ): Promise<number> => {
   const getOpts = opts?.signal !== undefined ? { signal: opts.signal } : undefined;
-  const exists = async (seq: number): Promise<boolean> =>
-    (await storage.get(logObjectKey(logPrefix, seq), getOpts)) !== null;
+  const exists = async (seq: number): Promise<boolean> => {
+    const key = logObjectKey(logPrefix, seq);
+    const got = await storage.get(key, getOpts);
+    if (got === null) {
+      return false;
+    }
+    decodeLogObject(key, got.body);
+    return true;
+  };
   if (!(await exists(hint))) {
     return hint;
   }

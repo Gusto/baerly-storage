@@ -34,6 +34,16 @@ export interface Storage {
    * exists). A rejected precondition throws
    * `BaerlyError{code:"WriteConflict"}` (HTTP 412 semantics).
    *
+   * All-or-nothing: a put, conditional or not, either installs the whole
+   * `body` or leaves the key as it was. No reader ever observes a partial
+   * body, including after a crash, a cancelled `signal`, or a failure
+   * thrown mid-call; a crash before the put completes leaves no new
+   * object. S3, GCS and Azure document single-PUT atomicity and the R2
+   * binding behaves the same way; `LocalFsStorage` stages, fsyncs and
+   * renames. The kernel therefore reads an occupied key whose body does
+   * not decode as corrupt (bit rot, a foreign writer, a hand edit), never
+   * as a torn write.
+   *
    * A create-only put that rejects with `AccessDenied` or `InvalidConfig`
    * must guarantee that no attempt of that call can still land. An
    * implementation that retries internally reports a rejection that
@@ -89,6 +99,7 @@ export interface StoragePutResult {
   readonly serverDate?: Date;
 }
 
+/** Options for {@link Storage.put}. Every put is all-or-nothing, with or without them. */
 export interface StoragePutOptions {
   /** CAS guard: write only if ETag matches. */
   readonly ifMatch?: string;

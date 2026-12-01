@@ -12,7 +12,6 @@ import {
   certifiedDeleteFloor,
   currentRequestLedger,
   type CurrentJson,
-  decodeJsonBytes,
   GUARDED_COMMIT_REQUESTS,
   INSERT_RESEND_CLOCK_MARGIN_MILLIS,
   INSERT_RESEND_LOOKBACK_MAX_READS,
@@ -22,9 +21,9 @@ import {
   MAX_PARALLEL_LOG_READS,
   type Storage,
   STORAGE_RETRY_MAX_ATTEMPTS,
-  storedJsonParseError,
 } from "@baerly/protocol";
 import { isOwnCollection } from "./collection-alias.ts";
+import { decodeLogObject } from "./log-entry-codec.ts";
 import { isStorageRefusal } from "./log-tail.ts";
 
 /** What {@link findResendPriorEntry} searches. */
@@ -85,7 +84,7 @@ export const resendCommitFloorMs = (
  *   or of the request ledger's room.
  *   Whether the first attempt committed is unknown; nothing was written.
  *   `err._id` is `docId`.
- * @throws BaerlyError code="InvalidResponse" — a folded entry is not JSON.
+ * @throws BaerlyError code="InvalidResponse" — a folded slot is committed but corrupt.
  */
 export const findResendPriorEntry = async (args: ResendLookback): Promise<LogEntry | undefined> => {
   const { storage, collectionPrefix, collection, docId, head, tail } = args;
@@ -156,15 +155,7 @@ export const findResendPriorEntry = async (args: ResendLookback): Promise<LogEnt
       if (got === null || got === undefined) {
         throw ambiguous(`its log slot ${seqs[i]!} is missing`);
       }
-      let e: LogEntry;
-      try {
-        e = decodeJsonBytes<LogEntry>(got.body);
-      } catch {
-        throw storedJsonParseError(
-          `insert: malformed log entry at seq ${seqs[i]!}`,
-          got.body.byteLength,
-        );
-      }
+      const e = decodeLogObject(logObjectKey(collectionPrefix, seqs[i]!), got.body);
       if (ours(e)) {
         return e;
       }

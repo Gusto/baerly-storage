@@ -3,17 +3,19 @@
  * corpus (`tests/fixtures/fold-stage0/pre-change/log/`, read-only).
  *
  * Decoders under test:
- * - `readLogEntry` / `walkLogRange` (`packages/server/src/log-walk.ts`):
- *   stored body bytes → `LogEntry`.
- * - `probeTailChunk` (`packages/server/src/log-tail.ts`), strict and
- *   tolerant: the same decode on the forward-probe path.
+ * - `readLogEntry` / `walkLogRange` (`packages/server/src/log-walk.ts`) and
+ *   `probeTailChunk` (`packages/server/src/log-tail.ts`): stored body
+ *   bytes → `LogEntry`, all through `decodeLogObject`
+ *   (`packages/server/src/log-entry-codec.ts`).
  * - `lsnParts` (`packages/protocol/src/log.ts`): `lsn` → `{ session, seq }`.
  *
- * The log walk requires a JSON object; the tail probe accepts any JSON
- * value. Both remain field-lenient: all nine frozen bodies, malformed
- * `lsn` included, decode unchanged. Accepted bodies must equal
- * `JSON.parse` of the stored text exactly; rejected bodies surface as
- * `BaerlyError` code `InvalidResponse`, never a raw parser error.
+ * Each body sits at its own fixture's slot. A body is accepted only when
+ * it is UTF-8 JSON carrying the entry fields for that slot of the
+ * collection ({@link logEntryOracle}); `lsn` and `after._id` stay
+ * unchecked, so all nine frozen bodies, malformed `lsn` included, decode
+ * unchanged. Accepted bodies must equal `JSON.parse` of the stored text
+ * exactly; rejected bodies surface as `BaerlyError` code
+ * `InvalidResponse`, never a raw parser error.
  * `lsnParts` requires a canonical fixed-width seq in the safe-integer
  * range.
  */
@@ -36,16 +38,22 @@ import {
 } from "../fixtures/fold-stage0/frozen-corpus.ts";
 
 const PREFIX = "fuzz/tickets";
-const KEY = logObjectKey(PREFIX, 0);
 
 const manifest = await loadStage0CompatibilityManifest();
-const CORPUS: ReadonlyArray<{ readonly path: string; readonly bytes: Uint8Array }> =
-  await Promise.all(
-    frozenFixturesByContract(manifest, "log").map(async ({ path }) => ({
-      path,
-      bytes: await readFrozenFixtureBytes(path),
-    })),
-  );
+const CORPUS: ReadonlyArray<{
+  readonly path: string;
+  readonly bytes: Uint8Array;
+  /** The slot the fixture's body names, where it is stored. */
+  readonly seq: number;
+}> = await Promise.all(
+  frozenFixturesByContract(manifest, "log").map(async ({ path }) => {
+    const bytes = await readFrozenFixtureBytes(path);
+    const { seq } = JSON.parse(new TextDecoder().decode(bytes)) as { seq: number };
+    return { path, bytes, seq };
+  }),
+);
+/** The frozen body stored at each slot `0..8`. */
+const BY_SEQ = new Map(CORPUS.map((fixture) => [fixture.seq, fixture.bytes]));
 const CORPUS_LSNS: readonly string[] = CORPUS.map(
   ({ bytes }) => (JSON.parse(new TextDecoder().decode(bytes)) as { lsn: string }).lsn,
 );
@@ -149,6 +157,7 @@ const mutatedLogBody = fc
   })
   .map(({ fixture, mutations }) => ({
     fixture: fixture.path,
+    seq: fixture.seq,
     bytes: Uint8Array.from(mutations.reduce(applyByteMutation, [...fixture.bytes])),
   }));
 
@@ -157,28 +166,53 @@ const decoderBody = fc.oneof(
   mutatedLogBody,
   fc.constantFrom("null", "5", '"x"', "[]", "true").map((text) => ({
     fixture: "non-object JSON",
+    seq: 0,
     bytes: new TextEncoder().encode(text),
   })),
 );
 
-/** The tail probe accepts any JSON value. */
-const jsonOracle = (bytes: Uint8Array): { ok: true; value: unknown } | { ok: false } => {
+const fatalUtf8 = new TextDecoder("utf-8", { fatal: true });
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+/**
+ * Independent model of an accepted log body at slot `seq` of collection
+ * `tickets`: UTF-8 JSON object, `op` I/U/D, own collection, `seq` equal to
+ * the slot, non-empty `doc_id` and `session`, string `lsn` and
+ * `commit_ts`, an object post-image on I/U, and object-or-absent
+ * `after` / `before` / `key_old`.
+ */
+const logEntryOracle = (
+  bytes: Uint8Array,
+  seq: number,
+): { ok: true; value: unknown } | { ok: false } => {
+  let value: unknown;
   try {
-    return { ok: true, value: JSON.parse(new TextDecoder().decode(bytes)) };
+    value = JSON.parse(fatalUtf8.decode(bytes));
   } catch {
     return { ok: false };
   }
-};
-
-/** The log walk additionally requires a non-null, non-array object. */
-const logObjectOracle = (bytes: Uint8Array): ReturnType<typeof jsonOracle> => {
-  const decoded = jsonOracle(bytes);
-  return decoded.ok &&
-    typeof decoded.value === "object" &&
-    decoded.value !== null &&
-    !Array.isArray(decoded.value)
-    ? decoded
-    : { ok: false };
+  if (!isRecord(value)) {
+    return { ok: false };
+  }
+  const nonEmpty = (v: unknown): boolean => typeof v === "string" && v !== "";
+  const objectOrAbsent = (v: unknown): boolean => v === undefined || isRecord(v);
+  const { op, collection, after, before, key_old } = value as Partial<Record<string, unknown>>;
+  const ok =
+    (op === "I" || op === "U" || op === "D") &&
+    typeof collection === "string" &&
+    collection.normalize("NFC") === "tickets" &&
+    value["seq"] === seq &&
+    nonEmpty(value["doc_id"]) &&
+    nonEmpty(value["session"]) &&
+    typeof value["lsn"] === "string" &&
+    typeof value["commit_ts"] === "string" &&
+    (op === "D" || isRecord(after)) &&
+    objectOrAbsent(after) &&
+    objectOrAbsent(before) &&
+    objectOrAbsent(key_old);
+  return ok ? { ok: true, value } : { ok: false };
 };
 
 const settle = async <T>(
@@ -194,18 +228,19 @@ const expectInvalidResponse = (error: unknown): void => {
   expect((error as BaerlyError).code).toBe("InvalidResponse");
 };
 
-const storageWith = async (bytes: Uint8Array): Promise<MemoryStorage> => {
+const storageWith = async (seq: number, bytes: Uint8Array): Promise<MemoryStorage> => {
   const storage = new MemoryStorage();
-  await storage.put(KEY, bytes, { contentType: "application/json" });
+  await storage.put(logObjectKey(PREFIX, seq), bytes, { contentType: "application/json" });
   return storage;
 };
 
 describe("log decoder mutation fuzz: seed corpus", () => {
-  test("seeds from all nine frozen log bodies, each of which decodes unmutated", async () => {
+  test("seeds from all nine frozen log bodies, each of which decodes unmutated at its slot", async () => {
     expect(CORPUS).toHaveLength(9);
-    for (const { bytes } of CORPUS) {
-      const storage = await storageWith(bytes);
-      await expect(readLogEntry(storage, KEY)).resolves.toEqual(
+    expect([...BY_SEQ.keys()].toSorted((a, b) => a - b)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    for (const { bytes, seq } of CORPUS) {
+      const storage = await storageWith(seq, bytes);
+      await expect(readLogEntry(storage, logObjectKey(PREFIX, seq))).resolves.toEqual(
         JSON.parse(new TextDecoder().decode(bytes)),
       );
     }
@@ -216,8 +251,10 @@ describe("log decoder mutation fuzz: stored body → LogEntry", () => {
   fcTest.prop({ body: decoderBody })(
     "readLogEntry decodes faithfully or throws InvalidResponse",
     async ({ body }) => {
-      const expected = logObjectOracle(body.bytes);
-      const outcome = await settle(readLogEntry(await storageWith(body.bytes), KEY));
+      const expected = logEntryOracle(body.bytes, body.seq);
+      const outcome = await settle(
+        readLogEntry(await storageWith(body.seq, body.bytes), logObjectKey(PREFIX, body.seq)),
+      );
       if (expected.ok) {
         expect(outcome.ok).toBe(true);
         expect(outcome.ok && outcome.value).toEqual(expected.value);
@@ -228,23 +265,20 @@ describe("log decoder mutation fuzz: stored body → LogEntry", () => {
     },
   );
 
-  fcTest.prop({ body: decoderBody, healthyBefore: fc.integer({ min: 0, max: 3 }) })(
+  fcTest.prop({ body: decoderBody })(
     "walkLogRange decodes faithfully or throws InvalidResponse, whatever the slot",
-    async ({ body, healthyBefore }) => {
-      const storage = new MemoryStorage();
-      for (let seq = 0; seq < healthyBefore; seq++) {
-        await storage.put(logObjectKey(PREFIX, seq), CORPUS[seq]!.bytes, {
+    async ({ body }) => {
+      const storage = await storageWith(body.seq, body.bytes);
+      for (let seq = 0; seq < body.seq; seq++) {
+        await storage.put(logObjectKey(PREFIX, seq), BY_SEQ.get(seq)!, {
           contentType: "application/json",
         });
       }
-      await storage.put(logObjectKey(PREFIX, healthyBefore), body.bytes, {
-        contentType: "application/json",
-      });
-      const expected = logObjectOracle(body.bytes);
-      const outcome = await settle(walkLogRange(storage, PREFIX, 0, healthyBefore + 1));
+      const expected = logEntryOracle(body.bytes, body.seq);
+      const outcome = await settle(walkLogRange(storage, PREFIX, 0, body.seq + 1));
       if (expected.ok) {
         expect(outcome.ok).toBe(true);
-        expect(outcome.ok && outcome.value[healthyBefore]).toEqual(expected.value);
+        expect(outcome.ok && outcome.value[body.seq]).toEqual(expected.value);
       } else {
         expect(outcome.ok).toBe(false);
         expectInvalidResponse(!outcome.ok && outcome.error);
@@ -253,37 +287,22 @@ describe("log decoder mutation fuzz: stored body → LogEntry", () => {
   );
 
   fcTest.prop({ body: decoderBody })(
-    "strict probeTailChunk counts the slot occupied and decodes it, or throws InvalidResponse",
+    "probeTailChunk counts the slot occupied and decodes it, or throws InvalidResponse",
     async ({ body }) => {
-      const expected = jsonOracle(body.bytes);
-      const outcome = await settle(probeTailChunk(await storageWith(body.bytes), PREFIX, 0));
+      const expected = logEntryOracle(body.bytes, body.seq);
+      const outcome = await settle(
+        probeTailChunk(await storageWith(body.seq, body.bytes), PREFIX, body.seq),
+      );
       if (expected.ok) {
         expect(outcome.ok && outcome.value).toEqual({
           kind: "exact",
-          tail: 1,
+          tail: body.seq + 1,
           entries: [expected.value],
-          complete: true,
         });
       } else {
         expect(outcome.ok).toBe(false);
         expectInvalidResponse(!outcome.ok && outcome.error);
       }
-    },
-  );
-
-  fcTest.prop({ body: decoderBody })(
-    "tolerant probeTailChunk never throws and marks an undecodable slot incomplete",
-    async ({ body }) => {
-      const expected = jsonOracle(body.bytes);
-      const chunk = await probeTailChunk(await storageWith(body.bytes), PREFIX, 0, {
-        tolerateMalformed: true,
-      });
-      expect(chunk).toEqual({
-        kind: "exact",
-        tail: 1,
-        entries: expected.ok ? [expected.value] : [],
-        complete: expected.ok,
-      });
     },
   );
 });

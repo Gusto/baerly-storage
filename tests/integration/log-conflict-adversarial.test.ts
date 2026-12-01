@@ -30,8 +30,9 @@
  *                                               forward, commit own entry
  *   2. Replay with a foreign session        → same: probe forward, own
  *                                               entry at the next slot
- *   3. Garbage-body squat                   → probeTailFrom throws
- *                                               InvalidResponse
+ *   3. Garbage-body squat                   → the tail-find throws
+ *                                               InvalidResponse; nothing
+ *                                               commits past the slot
  *   4. Same-session forgery (out of model)  → would adopt iff every
  *                                               clause holds
  *   5. Future-seq entry written ahead       → writer commits at seq 0;
@@ -206,27 +207,28 @@ describe("adversarial replay against self-session log-conflict adoption", () => 
     }
   });
 
-  test("attack 3 — garbage body squat: writer treats it as an occupied slot and commits past it", async () => {
-    // Adversary writes non-JSON bytes at /log/0.json. Under single-write
-    // commit the writer finds the first EMPTY slot without decoding
-    // occupants, so a garbage occupant at seq 0 is just an occupied slot:
-    // the writer commits its own entry at seq 1. (The garbage remains a
-    // pre-existing corruption the READ path / `baerly admin fsck` surface
-    // as InvalidResponse — repairing the bucket is not the writer's job.)
+  test("attack 3 — garbage body squat: writer refuses rather than commit past the slot", async () => {
+    // Adversary writes non-JSON bytes at /log/0.json. A `Storage` put is
+    // all-or-nothing, so no writer left a torn entry there: the slot is
+    // committed but corrupt. The writer's tail-find decodes every slot it
+    // reads and refuses with InvalidResponse; committing at seq 1 would
+    // treat the garbage as a lost race. Repairing the bucket is an
+    // operator action.
     const storage = new MemoryStorage();
     await provisionCollection(storage, CURRENT_JSON_KEY, "adversarial-test");
     await storage.put(LOG_KEY(0), new TextEncoder().encode("not json {{{"), {
       contentType: "application/json",
     });
     const writer = new Writer({ storage, currentJsonKey: CURRENT_JSON_KEY });
-    const result = await writer.commit({
-      op: "I",
-      collection: COLLECTION,
-      docId: "writer-doc",
-      body: { _id: "writer-doc" },
-    });
-    expect(result.entry.seq).toBe(1);
-    expect(result.entry.doc_id).toBe("writer-doc");
+    await expect(
+      writer.commit({
+        op: "I",
+        collection: COLLECTION,
+        docId: "writer-doc",
+        body: { _id: "writer-doc" },
+      }),
+    ).rejects.toMatchObject({ name: "BaerlyError", code: "InvalidResponse" });
+    await expect(storage.get(LOG_KEY(1))).resolves.toBeNull();
   });
 
   // attack 4 — same-session forgery is OUT OF THREAT MODEL. Pretend the

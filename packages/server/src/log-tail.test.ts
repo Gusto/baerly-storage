@@ -8,13 +8,14 @@
 
 import {
   BaerlyError,
+  encodeJsonBytes,
   LOG_FORWARD_PROBE_CAP,
   logObjectKey,
   MemoryStorage,
   type Storage,
 } from "@baerly/protocol";
 import { describe, expect, test } from "vitest";
-import { seedLogEntries } from "../../../tests/fixtures/log-state.ts";
+import { logStateEntry, seedLogEntries } from "../../../tests/fixtures/log-state.ts";
 import { findLogTail, probeTailChunk, probeTailFrom } from "./log-tail.ts";
 
 const PREFIX = "app/t/tenant/x/manifests/c";
@@ -35,7 +36,6 @@ describe("probeTailFrom", () => {
     await expect(probeTailChunk(storage, PREFIX, 5, { cap: 6 })).resolves.toMatchObject({
       kind: "exact",
       tail: 10,
-      complete: true,
     });
   });
 
@@ -43,7 +43,7 @@ describe("probeTailFrom", () => {
     const storage = new MemoryStorage();
     await seedLogEntries(storage, PREFIX, 5, 11);
     const result = await probeTailChunk(storage, PREFIX, 5, { cap: 5 });
-    expect(result).toMatchObject({ kind: "at-least", lowerBound: 10, complete: true });
+    expect(result).toMatchObject({ kind: "at-least", lowerBound: 10 });
     expect(result.entries.map((entry) => entry.seq)).toEqual([5, 6, 7, 8, 9]);
   });
 
@@ -146,9 +146,7 @@ describe("probeTailFrom", () => {
     });
   });
 
-  test("a malformed bounded entry identifies probeTailChunk in its error", async () => {
-    // Calling the chunk probe its former `probeTailFrom` name conceals which
-    // contract rejected the body when operators inspect an InvalidResponse.
+  test("a malformed bounded entry names the corrupt slot's key in its error", async () => {
     const malformed: Storage = {
       get: async () => ({ body: new TextEncoder().encode("{"), etag: "x" }),
       put: async () => ({ etag: "x" }),
@@ -160,7 +158,7 @@ describe("probeTailFrom", () => {
 
     await expect(probeTailChunk(malformed, PREFIX, 0)).rejects.toMatchObject({
       code: "InvalidResponse",
-      message: expect.stringContaining("probeTailChunk: malformed log entry"),
+      message: expect.stringContaining(logObjectKey(PREFIX, 0)),
     });
   });
 
@@ -180,18 +178,14 @@ describe("probeTailFrom", () => {
     expect((error as BaerlyError).cause).toBeUndefined();
   });
 
-  test("tolerant bounded mode records malformed occupancy as incomplete and keeps probing", async () => {
+  test("a corrupt slot mid-run fails the probe; it is never stepped over", async () => {
     const storage = new MemoryStorage();
     await seedLogEntries(storage, PREFIX, 5, 8);
     await storage.put(logObjectKey(PREFIX, 6), new TextEncoder().encode("{"));
 
-    const result = await probeTailChunk(storage, PREFIX, 5, {
-      cap: 10,
-      tolerateMalformed: true,
+    await expect(probeTailChunk(storage, PREFIX, 5, { cap: 10 })).rejects.toMatchObject({
+      code: "InvalidResponse",
     });
-
-    expect(result).toMatchObject({ kind: "exact", tail: 8, complete: false });
-    expect(result.entries.map((entry) => entry.seq)).toEqual([5, 7]);
   });
 
   test("an aborted signal propagates — never silently read as the tail", async () => {
@@ -210,10 +204,13 @@ describe("findLogTail", () => {
     // and never brackets an empty `hi`. It must surface the runaway as
     // `Internal` after `step` passes `LOG_FORWARD_PROBE_CAP` — not loop
     // forever. The gallop is `O(log cap)` GETs (~18), so this is fast and
-    // never walks the full cap. A non-null body satisfies the
-    // `get(...) !== null` occupancy probe.
+    // never walks the full cap. Each slot holds a valid entry for it, as
+    // the tail-find validates every slot it reads.
     const alwaysOccupied: Storage = {
-      get: async () => ({ body: new Uint8Array(0), etag: "x" }),
+      get: async (key) => ({
+        body: encodeJsonBytes(logStateEntry(Number(/(\d+)\.json$/.exec(key)![1]), {}, "c")),
+        etag: "x",
+      }),
       put: async () => ({ etag: "x" }),
       delete: async () => {},
       list: () => {
@@ -225,4 +222,19 @@ describe("findLogTail", () => {
       code: "Internal",
     });
   });
+
+  test.each([0, 1, 2])(
+    "a corrupt slot the gallop reads (seq %i of 3) refuses instead of reading as occupied",
+    async (corruptSeq) => {
+      const storage = new MemoryStorage();
+      await seedLogEntries(storage, PREFIX, 0, 3);
+      await storage.put(
+        logObjectKey(PREFIX, corruptSeq),
+        encodeJsonBytes({ kind: "not a log entry" }),
+      );
+      await expect(findLogTail(storage, PREFIX, 0)).rejects.toMatchObject({
+        code: "InvalidResponse",
+      });
+    },
+  );
 });
