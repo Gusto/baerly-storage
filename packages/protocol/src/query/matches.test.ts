@@ -6,628 +6,230 @@ import type { DocumentValue, JSONObject } from "../json.ts";
 import { compileWire, matchesWire } from "./matches.ts";
 import type { PredicateClause, PredicateWire } from "./wire.ts";
 
+/** One-clause wire. Values are cast so tables can probe validator-forbidden shapes. */
+const one = (op: PredicateClause["op"], field: string, value: unknown): PredicateWire =>
+  ({ clauses: [{ op, field, value }] }) as PredicateWire;
+
+const asDoc = (value: unknown): JSONObject => value as JSONObject;
+
+type Row = [name: string, wire: PredicateWire, doc: JSONObject, expected: boolean];
+
 describe("matchesWire — equality and traversal", () => {
-  test("top-level equality match and miss", () => {
-    const wire: PredicateWire = { clauses: [{ op: "eq", field: "status", value: "open" }] };
-    expect(matchesWire(wire, { status: "open" })).toBe(true);
-    expect(matchesWire(wire, { status: "closed" })).toBe(false);
-    expect(matchesWire(wire, {})).toBe(false);
-  });
+  const status = one("eq", "status", "open");
+  const team = (v: string) => one("eq", "assignee.team", v);
+  const nestedDoc = { assignee: { team: "platform", oncall: "a" } };
+  const abc = one("eq", "a.b", "c");
+  const pair = {
+    clauses: [
+      { op: "eq", field: "status", value: "open" },
+      { op: "eq", field: "priority", value: "p1" },
+    ],
+  } as PredicateWire;
 
-  test("dotted-path traversal hit and miss", () => {
-    const doc: JSONObject = { assignee: { team: "platform", oncall: "a" } };
-    expect(
-      matchesWire({ clauses: [{ op: "eq", field: "assignee.team", value: "platform" }] }, doc),
-    ).toBe(true);
-    expect(
-      matchesWire({ clauses: [{ op: "eq", field: "assignee.team", value: "billing" }] }, doc),
-    ).toBe(false);
-    expect(
-      matchesWire({ clauses: [{ op: "eq", field: "assignee.missing", value: "platform" }] }, doc),
-    ).toBe(false);
-  });
-
-  test("path traversal stops at primitive / null / array", () => {
-    const wire: PredicateWire = { clauses: [{ op: "eq", field: "a.b", value: "c" }] };
-    expect(matchesWire(wire, { a: "literal" })).toBe(false);
-    expect(matchesWire(wire, { a: null } as unknown as JSONObject)).toBe(false);
-    expect(matchesWire(wire, { a: [1, 2] })).toBe(false);
-  });
-
-  test("empty wire matches every document", () => {
-    const wire: PredicateWire = { clauses: [] };
-    expect(matchesWire(wire, {})).toBe(true);
-    expect(matchesWire(wire, { a: 1, b: "x", nested: { d: true } })).toBe(true);
-    expect(matchesWire(wire, { arr: [1, 2, 3] })).toBe(true);
-  });
-
-  test("number / boolean equality", () => {
-    expect(matchesWire({ clauses: [{ op: "eq", field: "count", value: 7 }] }, { count: 7 })).toBe(
-      true,
-    );
-    expect(matchesWire({ clauses: [{ op: "eq", field: "count", value: 7 }] }, { count: 8 })).toBe(
+  test.each<Row>([
+    ["top-level hit", status, { status: "open" }, true],
+    ["top-level miss", status, { status: "closed" }, false],
+    ["missing key", status, {}, false],
+    ["dotted hit", team("platform"), nestedDoc, true],
+    ["dotted value miss", team("billing"), nestedDoc, false],
+    ["dotted key miss", one("eq", "assignee.missing", "platform"), nestedDoc, false],
+    ["traversal stops at a string", abc, { a: "literal" }, false],
+    ["traversal stops at null", abc, asDoc({ a: null }), false],
+    ["traversal stops at an array", abc, { a: [1, 2] }, false],
+    ["traversal stops at a number", one("eq", "a.b", 42), asDoc({ a: 42 }), false],
+    ["traversal stops at a boolean", one("eq", "a.b", true), asDoc({ a: true }), false],
+    ["traversal stops at an absent key", one("eq", "a.b", "x"), {}, false],
+    ["3-segment path stops at a string", one("eq", "a.b.c", "x"), { a: "stop-here" }, false],
+    ["3-segment path stops at zero", one("eq", "a.b.c", "x"), { a: 0 }, false],
+    ["number hit", one("eq", "count", 7), { count: 7 }, true],
+    ["number miss", one("eq", "count", 7), { count: 8 }, false],
+    ["boolean hit", one("eq", "archived", false), { archived: false }, true],
+    ["boolean miss", one("eq", "archived", false), { archived: true }, false],
+    ["number vs string is a miss", one("eq", "count", 7), asDoc({ count: "7" }), false],
+    [
+      "boolean vs string is a miss",
+      one("eq", "archived", false),
+      asDoc({ archived: "false" }),
       false,
-    );
-    expect(
-      matchesWire(
-        { clauses: [{ op: "eq", field: "archived", value: false }] },
-        { archived: false },
-      ),
-    ).toBe(true);
-    expect(
-      matchesWire({ clauses: [{ op: "eq", field: "archived", value: false }] }, { archived: true }),
-    ).toBe(false);
+    ],
+    ["AND: all clauses hold", pair, { status: "open", priority: "p1" }, true],
+    ["AND: one clause fails", pair, { status: "open", priority: "p2" }, false],
+    ["empty wire matches {}", { clauses: [] }, {}, true],
+    [
+      "empty wire matches anything",
+      { clauses: [] },
+      { a: 1, b: "x", nested: { d: true }, arr: [1, 2, 3] },
+      true,
+    ],
+  ])("%s", (_name, wire, d, expected) => {
+    expect(matchesWire(wire, d)).toBe(expected);
   });
 
-  test("AND-conjunction across multiple top-level clauses", () => {
-    const wire: PredicateWire = {
-      clauses: [
-        { op: "eq", field: "status", value: "open" },
-        { op: "eq", field: "priority", value: "p1" },
-      ],
-    };
-    expect(matchesWire(wire, { status: "open", priority: "p1" })).toBe(true);
-    expect(matchesWire(wire, { status: "open", priority: "p2" })).toBe(false);
-  });
-
-  test("type mismatch on a terminal value is a miss, not a throw", () => {
-    expect(
-      matchesWire({ clauses: [{ op: "eq", field: "count", value: 7 }] }, {
-        count: "7",
-      } as unknown as JSONObject),
-    ).toBe(false);
-    expect(
-      matchesWire({ clauses: [{ op: "eq", field: "archived", value: false }] }, {
-        archived: "false",
-      } as unknown as JSONObject),
-    ).toBe(false);
+  // A dotted field is segment traversal, never a literal top-level key.
+  test("dotted field does not match a literal top-level key containing the dot", () => {
+    const d = asDoc({ "a.b": "literal", a: { b: "nested" } });
+    expect(matchesWire(one("eq", "a.b", "nested"), d)).toBe(true);
+    expect(matchesWire(one("eq", "a.b", "literal"), d)).toBe(false);
   });
 });
 
 describe("matchesWire — sub-predicate equality (callback-form q.eq(field, object))", () => {
-  // Object-form normaliser flattens nested literal sub-predicates to
-  // dotted-path eq clauses on the way in. The only callers reaching
-  // matchesEq's nested-object branch are callback-form
-  // `q.eq("nested", { ... })` invocations — we synthesise the
-  // equivalent wire here to pin the matcher's open-world semantics.
-  test("nested-object eq is an open-world sub-predicate match", () => {
-    const wire: PredicateWire = {
-      clauses: [{ op: "eq", field: "assignee", value: { team: "platform" } }],
-    };
+  // The object-form normaliser flattens nested literal sub-predicates to
+  // dotted-path eq clauses, so only callback-form `q.eq("nested", { ... })`
+  // reaches matchesEq's nested-object branch. The wire is synthesised here.
+  const platform = one("eq", "assignee", { team: "platform" });
+  const bc = one("eq", "a", { b: "c" });
+  const x1 = (field: string) => one("eq", field, { x: 1 });
+
+  test.each<Row>([
+    ["open-world match", platform, { assignee: { team: "platform", oncall: "a" } }, true],
+    ["value mismatch", platform, { assignee: { team: "billing" } }, false],
+    ["doc lacks the key", platform, {}, false],
+    ["doc has a string", bc, { a: "literal" }, false],
+    ["doc has null", bc, asDoc({ a: null }), false],
+    ["doc has an array", bc, { a: [1, 2] }, false],
+    ["doc has a number", x1("a"), asDoc({ a: 42 }), false],
+    ["doc has a boolean", x1("a"), asDoc({ a: true }), false],
+    ["doc has a string (object expected)", x1("a"), asDoc({ a: "hello" }), false],
+    ["actual undefined", x1("missing"), {}, false],
+  ])("%s", (_name, wire, d, expected) => {
+    expect(matchesWire(wire, d)).toBe(expected);
+  });
+
+  // An expected sub-key whose value is undefined is skipped, even when the
+  // doc holds a concrete value under that key.
+  test("undefined-valued sub-key is skipped", () => {
+    const expected = Object.assign(Object.create(null) as object, {
+      team: "platform",
+      ignoredKey: undefined,
+    }) as DocumentValue;
+    const wire = one("eq", "assignee", expected);
+    const present = { team: "platform", oncall: "a", ignoredKey: "present" };
+    expect(matchesWire(wire, asDoc({ assignee: present }))).toBe(true);
     expect(matchesWire(wire, { assignee: { team: "platform", oncall: "a" } })).toBe(true);
-    expect(matchesWire(wire, { assignee: { team: "billing" } })).toBe(false);
-  });
-
-  test("nested-object eq fails when doc lacks the key", () => {
-    const wire: PredicateWire = {
-      clauses: [{ op: "eq", field: "assignee", value: { team: "platform" } }],
-    };
-    expect(matchesWire(wire, {})).toBe(false);
-  });
-
-  test("nested-object eq against primitive / null / array in doc is false", () => {
-    const wire: PredicateWire = {
-      clauses: [{ op: "eq", field: "a", value: { b: "c" } }],
-    };
-    expect(matchesWire(wire, { a: "literal" })).toBe(false);
-    expect(matchesWire(wire, { a: null } as unknown as JSONObject)).toBe(false);
-    expect(matchesWire(wire, { a: [1, 2] })).toBe(false);
+    expect(matchesWire(wire, asDoc({ assignee: { ...present, team: "billing" } }))).toBe(false);
   });
 });
 
 describe("matchesWire — range clauses", () => {
-  test("gt / gte on numbers (boundary inclusivity)", () => {
-    expect(matchesWire({ clauses: [{ op: "gt", field: "x", value: 5 }] }, { x: 5 })).toBe(false);
-    expect(matchesWire({ clauses: [{ op: "gt", field: "x", value: 5 }] }, { x: 6 })).toBe(true);
-    expect(matchesWire({ clauses: [{ op: "gte", field: "x", value: 5 }] }, { x: 5 })).toBe(true);
-    expect(matchesWire({ clauses: [{ op: "gte", field: "x", value: 5 }] }, { x: 4 })).toBe(false);
+  const dates = {
+    clauses: [
+      { op: "gte", field: "created_at", value: "2026-01-01" },
+      { op: "lt", field: "created_at", value: "2026-02-01" },
+    ],
+  } as PredicateWire;
+  const count = {
+    clauses: [
+      { op: "gte", field: "count", value: 1 },
+      { op: "lt", field: "count", value: 10 },
+    ],
+  } as PredicateWire;
+
+  test.each<Row>([
+    // numeric boundary inclusivity
+    ["gt number: equal misses", one("gt", "x", 5), { x: 5 }, false],
+    ["gt number: greater hits", one("gt", "x", 5), { x: 6 }, true],
+    ["gte number: equal hits", one("gte", "x", 5), { x: 5 }, true],
+    ["gte number: lesser misses", one("gte", "x", 5), { x: 4 }, false],
+    ["lt number: equal misses", one("lt", "x", 5), { x: 5 }, false],
+    ["lt number: lesser hits", one("lt", "x", 5), { x: 4 }, true],
+    ["lte number: equal hits", one("lte", "x", 5), { x: 5 }, true],
+    ["lte number: greater misses", one("lte", "x", 5), { x: 6 }, false],
+    // string boundary inclusivity
+    ["gt string: equal misses", one("gt", "x", "b"), { x: "b" }, false],
+    ["gt string: greater hits", one("gt", "x", "b"), { x: "c" }, true],
+    ["gte string: equal hits", one("gte", "x", "b"), { x: "b" }, true],
+    ["gte string: lesser misses", one("gte", "x", "b"), { x: "a" }, false],
+    ["gte string: greater hits", one("gte", "x", "apple"), { x: "banana" }, true],
+    ["lt string: equal misses", one("lt", "x", "m"), { x: "m" }, false],
+    ["lt string: lesser hits", one("lt", "x", "m"), { x: "l" }, true],
+    ["lte string: equal hits", one("lte", "x", "m"), { x: "m" }, true],
+    ["lte string: greater misses", one("lte", "x", "m"), { x: "n" }, false],
+    // ISO date interval
+    ["date interval: before", dates, { created_at: "2025-12-31" }, false],
+    ["date interval: at lower bound", dates, { created_at: "2026-01-01" }, true],
+    ["date interval: inside", dates, { created_at: "2026-01-15" }, true],
+    ["date interval: at upper bound", dates, { created_at: "2026-02-01" }, false],
+    ["date interval: after", dates, { created_at: "2026-02-15" }, false],
+    // AND of two range clauses on one field
+    ["count interval: below", count, { count: 0 }, false],
+    ["count interval: lower edge", count, { count: 1 }, true],
+    ["count interval: upper inside", count, { count: 9 }, true],
+    ["count interval: upper edge", count, { count: 10 }, false],
+    // dotted path
+    ["dotted path hit", one("gte", "meta.count", 5), { meta: { count: 7 } }, true],
+    ["dotted path miss", one("gte", "meta.count", 10), { meta: { count: 7 } }, false],
+    // absent actual
+    ["missing key", one("gte", "x", 1), {}, false],
+    ["null actual", one("gte", "x", 1), asDoc({ x: null }), false],
+  ])("%s", (_name, wire, d, expected) => {
+    expect(matchesWire(wire, d)).toBe(expected);
   });
 
-  test("lt / lte on numbers (boundary inclusivity)", () => {
-    expect(matchesWire({ clauses: [{ op: "lt", field: "x", value: 5 }] }, { x: 5 })).toBe(false);
-    expect(matchesWire({ clauses: [{ op: "lt", field: "x", value: 5 }] }, { x: 4 })).toBe(true);
-    expect(matchesWire({ clauses: [{ op: "lte", field: "x", value: 5 }] }, { x: 5 })).toBe(true);
-    expect(matchesWire({ clauses: [{ op: "lte", field: "x", value: 5 }] }, { x: 6 })).toBe(false);
+  // Range ops are type-strict. Each row is a case JS coercion would match
+  // (`5 > "3"`, `"50" <= 100`, `true > "0"`), so a dropped typeof guard
+  // flips it to true.
+  test.each<[string, PredicateClause["op"], unknown, unknown]>([
+    ["number actual vs string bound (gt)", "gt", "3", 5],
+    ["number actual vs string bound (gte)", "gte", "2", 10],
+    ["boolean actual vs string bound (gt)", "gt", "0", true],
+    ["number actual vs string bound (lt)", "lt", "3", 0],
+    ["number actual vs string bound (lte)", "lte", "2", 1],
+    ["boolean actual vs string bound (lt)", "lt", "2", true],
+    ["string actual vs number bound (lte)", "lte", 100, "50"],
+    ["string actual vs number bound (lt)", "lt", 5, "1"],
+    ["string actual vs number bound (gte)", "gte", 1, "1"],
+    ["boolean actual vs number bound (lte)", "lte", 2, true],
+    ["number actual vs string bound (gte, 1 vs a)", "gte", "a", 1],
+  ])("type-strict: %s misses", (_name, op, bound, actual) => {
+    expect(matchesWire(one(op, "x", bound), asDoc({ x: actual }))).toBe(false);
   });
 
-  test("range ops on ISO date strings", () => {
-    const wire: PredicateWire = {
-      clauses: [
-        { op: "gte", field: "created_at", value: "2026-01-01" },
-        { op: "lt", field: "created_at", value: "2026-02-01" },
-      ],
-    };
-    expect(matchesWire(wire, { created_at: "2025-12-31" })).toBe(false);
-    expect(matchesWire(wire, { created_at: "2026-01-01" })).toBe(true);
-    expect(matchesWire(wire, { created_at: "2026-01-15" })).toBe(true);
-    expect(matchesWire(wire, { created_at: "2026-02-01" })).toBe(false);
-    expect(matchesWire(wire, { created_at: "2026-02-15" })).toBe(false);
-  });
-
-  test("range ops always-miss on type-mismatch / boolean / null / missing", () => {
-    // Numeric bound vs. string actual → miss, not throw.
-    expect(
-      matchesWire({ clauses: [{ op: "gte", field: "x", value: 1 }] }, {
-        x: "1",
-      } as unknown as JSONObject),
-    ).toBe(false);
-    // String bound vs. number actual → miss.
-    expect(
-      matchesWire({ clauses: [{ op: "gte", field: "x", value: "a" }] }, {
-        x: 1,
-      } as unknown as JSONObject),
-    ).toBe(false);
-    // Missing key → miss.
-    expect(matchesWire({ clauses: [{ op: "gte", field: "x", value: 1 }] }, {})).toBe(false);
-    // Null actual → miss.
-    expect(
-      matchesWire({ clauses: [{ op: "gte", field: "x", value: 1 }] }, {
-        x: null,
-      } as unknown as JSONObject),
-    ).toBe(false);
-  });
-
-  test("AND across multiple range clauses on one field", () => {
-    const wire: PredicateWire = {
-      clauses: [
-        { op: "gte", field: "count", value: 1 },
-        { op: "lt", field: "count", value: 10 },
-      ],
-    };
-    expect(matchesWire(wire, { count: 0 })).toBe(false);
-    expect(matchesWire(wire, { count: 1 })).toBe(true);
-    expect(matchesWire(wire, { count: 9 })).toBe(true);
-    expect(matchesWire(wire, { count: 10 })).toBe(false);
-  });
-
-  test("dotted-path key with range clause", () => {
-    const doc: JSONObject = { meta: { count: 7 } };
-    expect(matchesWire({ clauses: [{ op: "gte", field: "meta.count", value: 5 }] }, doc)).toBe(
-      true,
-    );
-    expect(matchesWire({ clauses: [{ op: "gte", field: "meta.count", value: 10 }] }, doc)).toBe(
-      false,
-    );
+  // Bounds the validator forbids: the matcher still misses defensively
+  // (JS coercion would give `5 >= true`, `-1 < null`).
+  test.each<[string, PredicateClause["op"], unknown, unknown]>([
+    ["gte true", "gte", true, 5],
+    ["gt false", "gt", false, 0],
+    ["gt true vs true", "gt", true, true],
+    ["gte null", "gte", null, 5],
+    ["gt null", "gt", null, 1],
+    ["lte true", "lte", true, 0],
+    ["lt true", "lt", true, 0],
+    ["lte false", "lte", false, -1],
+    ["lt null", "lt", null, -1],
+    ["lte null", "lte", null, 0],
+  ])("validator-forbidden bound: %s misses", (_name, op, bound, actual) => {
+    expect(matchesWire(one(op, "x", bound), asDoc({ x: actual }))).toBe(false);
   });
 });
 
 describe("matchesWire — in clauses", () => {
-  test("in primitive membership", () => {
-    expect(
-      matchesWire(
-        { clauses: [{ op: "in", field: "priority", value: ["p1", "p2"] }] },
-        { priority: "p1" },
-      ),
-    ).toBe(true);
-    expect(
-      matchesWire(
-        { clauses: [{ op: "in", field: "priority", value: ["p1", "p2"] }] },
-        { priority: "p3" },
-      ),
-    ).toBe(false);
-    expect(matchesWire({ clauses: [{ op: "in", field: "x", value: [1, 2, 3] }] }, { x: 2 })).toBe(
+  const platformOrBilling = one("in", "assignee", [{ team: "platform" }, { team: "billing" }]);
+  const mixed = one("in", "assignee", [{ team: "platform" }, "unassigned"]);
+  const withNull = one("in", "x", [null, "y"]);
+
+  test.each<Row>([
+    ["string member hit", one("in", "priority", ["p1", "p2"]), { priority: "p1" }, true],
+    ["string member miss", one("in", "priority", ["p1", "p2"]), { priority: "p3" }, false],
+    ["number member hit", one("in", "x", [1, 2, 3]), { x: 2 }, true],
+    ["number member miss", one("in", "x", [1, 2, 3]), { x: 4 }, false],
+    [
+      "sub-predicate member, open-world",
+      platformOrBilling,
+      { assignee: { team: "platform", oncall: "a" } },
       true,
-    );
-    expect(matchesWire({ clauses: [{ op: "in", field: "x", value: [1, 2, 3] }] }, { x: 4 })).toBe(
-      false,
-    );
-  });
-
-  test("in sub-predicate members (open-world)", () => {
-    const wire: PredicateWire = {
-      clauses: [
-        { op: "in", field: "assignee", value: [{ team: "platform" }, { team: "billing" }] },
-      ],
-    };
-    expect(matchesWire(wire, { assignee: { team: "platform", oncall: "a" } })).toBe(true);
-    expect(matchesWire(wire, { assignee: { team: "billing" } })).toBe(true);
-    expect(matchesWire(wire, { assignee: { team: "growth" } })).toBe(false);
-  });
-});
-
-// ---------------------------------------------------------------------
-// Targeted mutant-kill tests — one assertion per surviving mutant.
-// ---------------------------------------------------------------------
-
-describe("lookupPath — fast-path dot detection (L58 mutants)", () => {
-  // StringLiteral→"" / BlockStatement→{} / ConditionalExpression→false:
-  // All three mutations degrade to "always use the slow (split) path". For a
-  // dotless field "foo", the slow path produces split("foo") = ["foo"] and
-  // traverses exactly one segment — giving the same result as the fast path.
-  // There is no observable behaviour difference between fast and slow paths
-  // for any valid dotless field name, nor for fields containing a dot (slow
-  // path is used in both original and mutated code). These are true
-  // structural equivalences; suppression is auditable by stripping all three
-  // and rerunning: the score stays the same.
-  //
-  // The one exception that IS observable: field="" → fast path returns doc[""]
-  // directly; slow path does split("") = [""] and traverses doc[""] → same value.
-  // Still equivalent.
-  //
-  // The critical semantic tested below is that field="a.b" uses segment
-  // traversal, not top-level lookup. That behaviour is covered by the dotted-
-  // path traversal tests above (in the "equality and traversal" describe block).
-  test("dot in field routes to segment traversal not top-level lookup", () => {
-    // doc has literal key "a.b" AND a nested { a: { b: "nested" } }
-    const doc = { "a.b": "literal", a: { b: "nested" } } as unknown as JSONObject;
-    // field "a.b" → dotted path → traverses a → b → "nested"
-    expect(matchesWire({ clauses: [{ op: "eq", field: "a.b", value: "nested" }] }, doc)).toBe(true);
-    // field "a.b" does NOT match the literal top-level "a.b" key
-    expect(matchesWire({ clauses: [{ op: "eq", field: "a.b", value: "literal" }] }, doc)).toBe(
-      false,
-    );
-  });
-});
-
-describe("lookupPath — traversal guard conditions (L65, L67 mutants)", () => {
-  // L65 ConditionalExpression→false (cursor===undefined):
-  //   cursor===undefined → skipped. But typeof undefined !== "object" is true,
-  //   so L67 catches it next. The guard outcome is identical. True equivalence.
-  // L67 ConditionalExpression→false (typeof cursor !== "object"):
-  //   If cursor is a number/boolean/string at an intermediate segment, without
-  //   this check the code does (42 as JSONObject)["b"] which is `undefined` in
-  //   JS. The next iteration has cursor===undefined → L65 fires → return undefined.
-  //   For the last segment, the loop ends and returns undefined directly.
-  //   In all cases the final return value is the same: undefined → false.
-  //   True equivalence.
-  //
-  // These tests document the observed behaviour (which IS correct); the guards
-  // are belt-and-suspenders defensive checks, not observationally distinguishable.
-  test("undefined intermediate key returns undefined (not a match)", () => {
-    // doc.a is undefined → cursor becomes undefined at second segment "b"
-    expect(matchesWire({ clauses: [{ op: "eq", field: "a.b", value: "x" }] }, {})).toBe(false);
-  });
-
-  test("number at intermediate path position returns undefined (not a match)", () => {
-    const doc = { a: 42 } as unknown as JSONObject;
-    expect(matchesWire({ clauses: [{ op: "eq", field: "a.b", value: 42 }] }, doc)).toBe(false);
-    // Boolean at intermediate position
-    const doc2 = { a: true } as unknown as JSONObject;
-    expect(matchesWire({ clauses: [{ op: "eq", field: "a.b", value: true }] }, doc2)).toBe(false);
-  });
-
-  // Three-segment path with non-object at first intermediate position:
-  // ensures the guard cascade is exercised at depths > 2.
-  test("non-object at depth-1 of a 3-segment path returns false", () => {
-    expect(
-      matchesWire({ clauses: [{ op: "eq", field: "a.b.c", value: "x" }] }, { a: "stop-here" }),
-    ).toBe(false);
-    expect(matchesWire({ clauses: [{ op: "eq", field: "a.b.c", value: "x" }] }, { a: 0 })).toBe(
-      false,
-    );
-  });
-});
-
-describe("matchesEq — object-branch guard conditions (L110, L112 mutants)", () => {
-  // L110 ConditionalExpression→false (actual===undefined):
-  //   actual is undefined → skip the undefined check → continue to L111 (null check)
-  //   → false → L112: typeof undefined !== "object" is true → guard fires → return false.
-  //   End result: false. Same as original. True equivalence.
-  // L112 ConditionalExpression→false (typeof actual !== "object"):
-  //   For actual=number: `typeof 42 !== "object"` → skip. actual===undefined → false.
-  //   actual===null → false. Then typeof check removed → Array.isArray(42) → false.
-  //   Guard doesn't fire; body: `Object.keys({x:1})` = ["x"]; `(42 as JSONObject)["x"]`
-  //   = undefined; matchesEq(1, undefined) = `1 === undefined` = false → return false.
-  //   Same result. However for booleans: `(true as JSONObject)["x"]` = undefined too.
-  //   True equivalence for all non-object non-null actuals.
-  //
-  // These tests document the correct behaviour.
-  test("object eq against undefined actual is false", () => {
-    const wire: PredicateWire = {
-      clauses: [{ op: "eq", field: "missing", value: { x: 1 } }],
-    };
-    expect(matchesWire(wire, {})).toBe(false);
-  });
-
-  test("object eq against number actual is false", () => {
-    const doc = { a: 42 } as unknown as JSONObject;
-    const wire: PredicateWire = {
-      clauses: [{ op: "eq", field: "a", value: { x: 1 } }],
-    };
-    expect(matchesWire(wire, doc)).toBe(false);
-  });
-
-  test("object eq against string actual is false", () => {
-    const doc = { a: "hello" } as unknown as JSONObject;
-    const wire: PredicateWire = {
-      clauses: [{ op: "eq", field: "a", value: { x: 1 } }],
-    };
-    expect(matchesWire(wire, doc)).toBe(false);
-  });
-
-  test("object eq against boolean actual is false", () => {
-    const doc = { a: true } as unknown as JSONObject;
-    const wire: PredicateWire = {
-      clauses: [{ op: "eq", field: "a", value: { x: 1 } }],
-    };
-    expect(matchesWire(wire, doc)).toBe(false);
-  });
-});
-
-describe("matchesEq — subExpected===undefined branch (L119 mutants)", () => {
-  // L119 ConditionalExpression→false: the `if (subExpected === undefined)` check
-  //   never fires → the `continue` is never skipped → same as original.
-  //   True equivalence: removing the condition (→false) is identical to removing
-  //   the continue body (BlockStatement→{}).
-  //
-  // L119 BlockStatement→{}: `continue` removed → subKey with undefined value is
-  //   NOT skipped; instead matchesEq(undefined, subActual) runs.
-  //   matchesEq(undefined, X) → typeof undefined !== "object" → returns undefined===X.
-  //   - If doc.assignee has the same key and its value IS undefined: undefined===undefined
-  //     = true → same as skipping (no kill).
-  //   - If doc.assignee has the same key with a CONCRETE value: undefined!==value → false
-  //     → overall returns false when original would return true. KILL!
-  //
-  // Distinguishing test: expected has `ignoredKey: undefined`; doc.assignee has
-  // `ignoredKey: "present"` (non-undefined). Original skips → matches on "team" only.
-  // Mutant doesn't skip → matchesEq(undefined, "present") = false → overall false.
-  test("sub-predicate with undefined-valued subkey is skipped even when doc has that key", () => {
-    const expectedObj = Object.assign(Object.create(null) as object, {
-      team: "platform",
-      ignoredKey: undefined,
-    }) as DocumentValue;
-    const wire: PredicateWire = {
-      clauses: [{ op: "eq", field: "assignee", value: expectedObj }],
-    };
-    // doc has ignoredKey="present" (non-undefined) — mutant would fail here
-    expect(
-      matchesWire(wire, {
-        assignee: { team: "platform", oncall: "a", ignoredKey: "present" },
-      } as unknown as JSONObject),
-    ).toBe(true);
-    // doc missing ignoredKey entirely — both original and mutant give true
-    expect(matchesWire(wire, { assignee: { team: "platform", oncall: "a" } })).toBe(true);
-    // team mismatch still fails
-    expect(matchesWire(wire, { assignee: { team: "billing", ignoredKey: "present" } })).toBe(false);
-  });
-});
-
-describe("matchesIn — object member branch (L137 mutant)", () => {
-  // L137 ConditionalExpression→true: `if (typeof m === "object")` → always true.
-  // Every member goes through matchesEq instead of the else-if `m === actual` branch.
-  // For any valid primitive DocumentValue (string, number, boolean):
-  //   matchesEq(primitive, actual) → typeof primitive !== "object" → returns
-  //   `primitive === actual`. Identical to `m === actual`.
-  // For null (typeof null === "object"): already goes through matchesEq in the original.
-  // No observable difference for any DocumentValue member. True equivalence.
-  //
-  // NOTE: null as a member uses matchesEq(null, actual). matchesEq(null, X):
-  //   typeof null === "object" → true → guard: actual===null → return false.
-  //   So `in [null]` never matches anything via the object branch.
-  //   The `→true` mutation routes string/number members through matchesEq too,
-  //   but matchesEq(primitive, actual) = primitive===actual — same result.
-  test("in with null member — matchesEq path (typeof null === 'object')", () => {
-    const wire: PredicateWire = {
-      clauses: [{ op: "in", field: "x", value: [null as unknown as DocumentValue, "y"] }],
-    };
-    expect(matchesWire(wire, { x: null } as unknown as JSONObject)).toBe(false); // matchesEq(null, null) = false (actual===null guard)
-    expect(matchesWire(wire, { x: "y" })).toBe(true);
-    expect(matchesWire(wire, { x: "z" })).toBe(false);
-  });
-
-  test("in with mixed object and primitive members", () => {
-    const wire: PredicateWire = {
-      clauses: [
-        {
-          op: "in",
-          field: "assignee",
-          value: [{ team: "platform" } as unknown as DocumentValue, "unassigned"],
-        },
-      ],
-    };
-    expect(matchesWire(wire, { assignee: { team: "platform", oncall: "a" } })).toBe(true);
-    expect(matchesWire(wire, { assignee: "unassigned" })).toBe(true);
-    expect(matchesWire(wire, { assignee: { team: "billing" } })).toBe(false);
-  });
-});
-
-describe("compareGT — type-checking mutants (L154, L156, L157)", () => {
-  // L154 ConditionalExpression→true: `typeof actual === "string"` always true.
-  // For non-string actual values, the mutation evaluates `actual > bound` directly.
-  // In JS, `number > string` coerces: `5 > "3"` = `5 > 3` = true.
-  // We need actual=5, bound="3": original returns false (type mismatch); mutant returns true.
-  test("gt string bound: numeric actual that would coerce to true is still false (type-strict)", () => {
-    // 5 > "3" = true in JS coercion, but we require type-strict → false
-    expect(
-      matchesWire({ clauses: [{ op: "gt", field: "x", value: "3" }] }, {
-        x: 5,
-      } as unknown as JSONObject),
-    ).toBe(false);
-    // 10 >= "2" = true in JS coercion, but type-strict → false
-    expect(
-      matchesWire({ clauses: [{ op: "gte", field: "x", value: "2" }] }, {
-        x: 10,
-      } as unknown as JSONObject),
-    ).toBe(false);
-    // Boolean true > "0" = true in JS, but type-strict → false
-    expect(
-      matchesWire({ clauses: [{ op: "gt", field: "x", value: "0" }] }, {
-        x: true,
-      } as unknown as JSONObject),
-    ).toBe(false);
-  });
-
-  test("gt string bound: boundary — equal string is false, greater is true", () => {
-    expect(matchesWire({ clauses: [{ op: "gt", field: "x", value: "b" }] }, { x: "b" })).toBe(
-      false,
-    );
-    expect(matchesWire({ clauses: [{ op: "gt", field: "x", value: "b" }] }, { x: "c" })).toBe(true);
-  });
-
-  test("gte string bound: boundary — equal string is true, less is false", () => {
-    expect(matchesWire({ clauses: [{ op: "gte", field: "x", value: "b" }] }, { x: "b" })).toBe(
-      true,
-    );
-    expect(matchesWire({ clauses: [{ op: "gte", field: "x", value: "b" }] }, { x: "a" })).toBe(
-      false,
-    );
-  });
-
-  test("gte string: matching strings return true", () => {
-    expect(
-      matchesWire({ clauses: [{ op: "gte", field: "x", value: "apple" }] }, { x: "banana" }),
-    ).toBe(true);
-  });
-
-  // L156 ConditionalExpression→true: `typeof bound === "number"` → true (compareGT).
-  // This makes even string/boolean/null bounds fall through to the number branch.
-  // For string bound "5" and actual=10: `10 >= "5"` = `10 >= 5` = true in JS coercion.
-  // Original: bound is string → string branch fires (L153), returns `typeof 10 === "string"` = false.
-  // Mutant: string branch fires anyway for string bounds, L156 is never reached. So L156→true
-  // only differs when bound is NOT a string and NOT a number (e.g. boolean/null).
-  // For bound=true: L153 fires? No — `typeof true === "string"` = false. So falls to L156.
-  // Mutant: L156→true → number branch: `typeof actual === "number" && actual >= true`.
-  // `5 >= true` = `5 >= 1` = true. Original: returns false (defensive return at L160).
-  test("gt/gte with boolean bound returns false (validator-forbidden but defensive)", () => {
-    // bound=true, actual=5: mutant gives true; original false. KILL.
-    expect(
-      matchesWire(
-        { clauses: [{ op: "gte", field: "x", value: true as unknown as DocumentValue }] },
-        { x: 5 } as unknown as JSONObject,
-      ),
-    ).toBe(false);
-    expect(
-      matchesWire(
-        { clauses: [{ op: "gt", field: "x", value: false as unknown as DocumentValue }] },
-        { x: 0 } as unknown as JSONObject,
-      ),
-    ).toBe(false);
-    // bound=true, actual=true (boolean): mutant: `typeof true === "number"` = false → false. Same.
-    expect(
-      matchesWire(
-        { clauses: [{ op: "gt", field: "x", value: true as unknown as DocumentValue }] },
-        { x: true } as unknown as JSONObject,
-      ),
-    ).toBe(false);
-  });
-
-  test("gt/gte with null bound returns false (validator-forbidden but defensive)", () => {
-    // bound=null, actual=5: mutant L156→true → `5 >= null` = `5 >= 0` = true. KILL.
-    expect(
-      matchesWire(
-        { clauses: [{ op: "gte", field: "x", value: null as unknown as DocumentValue }] },
-        { x: 5 } as unknown as JSONObject,
-      ),
-    ).toBe(false);
-    expect(
-      matchesWire(
-        { clauses: [{ op: "gt", field: "x", value: null as unknown as DocumentValue }] },
-        { x: 1 } as unknown as JSONObject,
-      ),
-    ).toBe(false);
-  });
-});
-
-describe("compareLT — type-checking mutants (L169, L171, L172, L174)", () => {
-  // L169 ConditionalExpression→true: `typeof actual === "string"` always true (compareLT string branch).
-  // In JS, `number < string` coerces: `0 < "3"` = `0 < 3` = true.
-  // We need actual=0, bound="3": original returns false (type mismatch); mutant returns true.
-  test("lt string bound: numeric actual that would coerce to true is still false (type-strict)", () => {
-    // 0 < "3" = true in JS coercion, but type-strict → false
-    expect(
-      matchesWire({ clauses: [{ op: "lt", field: "x", value: "3" }] }, {
-        x: 0,
-      } as unknown as JSONObject),
-    ).toBe(false);
-    // 1 <= "2" = true in JS coercion, but type-strict → false
-    expect(
-      matchesWire({ clauses: [{ op: "lte", field: "x", value: "2" }] }, {
-        x: 1,
-      } as unknown as JSONObject),
-    ).toBe(false);
-    // Boolean false < "z" = true in JS (false→0, "z"→NaN... actually false < "z" = false)
-    // Let's pick: `true < "2"` = `1 < 2` = true in JS; type-strict → false
-    expect(
-      matchesWire({ clauses: [{ op: "lt", field: "x", value: "2" }] }, {
-        x: true,
-      } as unknown as JSONObject),
-    ).toBe(false);
-  });
-
-  test("lte string bound: boundary — equal is true, greater is false", () => {
-    expect(matchesWire({ clauses: [{ op: "lte", field: "x", value: "m" }] }, { x: "m" })).toBe(
-      true,
-    );
-    expect(matchesWire({ clauses: [{ op: "lte", field: "x", value: "m" }] }, { x: "n" })).toBe(
-      false,
-    );
-  });
-
-  test("lt string: matching strings return true", () => {
-    expect(matchesWire({ clauses: [{ op: "lt", field: "x", value: "z" }] }, { x: "a" })).toBe(true);
-  });
-
-  test("lt string bound: boundary — equal string is false, less is true", () => {
-    expect(matchesWire({ clauses: [{ op: "lt", field: "x", value: "m" }] }, { x: "m" })).toBe(
-      false,
-    );
-    expect(matchesWire({ clauses: [{ op: "lt", field: "x", value: "m" }] }, { x: "l" })).toBe(true);
-  });
-
-  // L171 ConditionalExpression→true: `typeof bound === "number"` always true (compareLT).
-  // For boolean/null bounds (not string, not number), the mutation enters the number branch.
-  // bound=true, actual=0: `typeof 0 === "number"` = true, `0 <= true` = `0 <= 1` = true.
-  // Original: bound=true → not string → not number → return false (L174). KILL.
-  test("lt/lte with boolean bound returns false (validator-forbidden but defensive)", () => {
-    // bound=true, actual=0: mutant gives true; original false. KILL L171.
-    expect(
-      matchesWire(
-        { clauses: [{ op: "lte", field: "x", value: true as unknown as DocumentValue }] },
-        { x: 0 } as unknown as JSONObject,
-      ),
-    ).toBe(false);
-    expect(
-      matchesWire(
-        { clauses: [{ op: "lt", field: "x", value: true as unknown as DocumentValue }] },
-        { x: 0 } as unknown as JSONObject,
-      ),
-    ).toBe(false);
-    expect(
-      matchesWire(
-        { clauses: [{ op: "lte", field: "x", value: false as unknown as DocumentValue }] },
-        { x: -1 } as unknown as JSONObject,
-      ),
-    ).toBe(false);
-  });
-
-  test("lt/lte with null bound returns false (validator-forbidden but defensive)", () => {
-    // bound=null, actual=-1: `(-1) < null` = `(-1) < 0` = true in JS. KILL L171.
-    expect(
-      matchesWire(
-        { clauses: [{ op: "lt", field: "x", value: null as unknown as DocumentValue }] },
-        { x: -1 } as unknown as JSONObject,
-      ),
-    ).toBe(false);
-    expect(
-      matchesWire(
-        { clauses: [{ op: "lte", field: "x", value: null as unknown as DocumentValue }] },
-        { x: 0 } as unknown as JSONObject,
-      ),
-    ).toBe(false);
-  });
-
-  // L172 ConditionalExpression→true: `typeof actual === "number"` always true in number branch.
-  // For non-number actual with numeric bound: `"50" <= 100` coerces `"50"` to 50 → 50<=100 = true.
-  // Original: `typeof "50" === "number"` = false → false. KILL.
-  test("lt/lte number bound: non-number actual is always false (type-strict)", () => {
-    // "50" <= 100 = true in JS coercion, but type-strict → false
-    expect(
-      matchesWire({ clauses: [{ op: "lte", field: "x", value: 100 }] }, {
-        x: "50",
-      } as unknown as JSONObject),
-    ).toBe(false);
-    // "1" < 5 = true in JS coercion, but type-strict → false
-    expect(
-      matchesWire({ clauses: [{ op: "lt", field: "x", value: 5 }] }, {
-        x: "1",
-      } as unknown as JSONObject),
-    ).toBe(false);
-    // true <= 2 = 1 <= 2 = true in JS, but type-strict → false
-    expect(
-      matchesWire({ clauses: [{ op: "lte", field: "x", value: 2 }] }, {
-        x: true,
-      } as unknown as JSONObject),
-    ).toBe(false);
+    ],
+    ["second sub-predicate member", platformOrBilling, { assignee: { team: "billing" } }, true],
+    ["no sub-predicate member", platformOrBilling, { assignee: { team: "growth" } }, false],
+    ["mixed members: object hit", mixed, { assignee: { team: "platform", oncall: "a" } }, true],
+    ["mixed members: primitive hit", mixed, { assignee: "unassigned" }, true],
+    ["mixed members: object miss", mixed, { assignee: { team: "billing" } }, false],
+    // null members route through matchesEq, which never matches a null actual
+    ["null member never matches null", withNull, asDoc({ x: null }), false],
+    ["null member leaves other members live", withNull, { x: "y" }, true],
+    ["null member: non-member misses", withNull, { x: "z" }, false],
+  ])("%s", (_name, wire, d, expected) => {
+    expect(matchesWire(wire, d)).toBe(expected);
   });
 });
 

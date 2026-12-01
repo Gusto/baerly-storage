@@ -256,216 +256,69 @@ const unsatWithMessageContaining = (w: PredicateWire, ...substrings: string[]): 
   }
 };
 
-// ---------------------------------------------------------------------------
-// applyClause — gte / lt / lte dispatch coverage
-// Exercises the cases omitted by the single-clause property tests:
-//   • gte: two gte clauses on same field (tightenLower called twice, inclusive=true)
-//   • lt:  two lt  clauses on same field (tightenUpper called twice, inclusive=false)
-//   • lte: two lte clauses on same field (tightenUpper called twice, inclusive=true)
-// ---------------------------------------------------------------------------
-describe("applyClause dispatch — gte / lt / lte reach tightenLower / tightenUpper", () => {
-  test("gte+gte: tightest lower bound wins — gte:5 AND gte:3 → lower bound is 5", () => {
-    // gte:5 AND gte:3 — both inclusive; tightest is 5
-    // eq:4 should be unsatisfiable (below gte:5)
-    unsat(
-      wire(
-        { op: "gte", field: "x", value: 5 },
-        { op: "gte", field: "x", value: 3 },
-        { op: "eq", field: "x", value: 4 },
-      ),
-    );
-  });
+/** Parse "gt:3 lte:5 eq:4" into a one-field wire on `x`. */
+const parse = (spec: string): PredicateWire =>
+  wire(
+    ...spec.split(" ").map((token) => {
+      const [op, value] = token.split(":");
+      return { op, field: "x", value: Number(value) } as PredicateClause;
+    }),
+  );
 
-  test("gte+gte: a value at the tighter bound is satisfiable", () => {
-    ok(
-      wire(
-        { op: "gte", field: "x", value: 5 },
-        { op: "gte", field: "x", value: 3 },
-        { op: "eq", field: "x", value: 5 },
-      ),
-    );
-  });
-
-  test("lt+lt: tightest upper bound wins — lt:3 AND lt:5 → upper bound is lt:3", () => {
-    // lt:3 AND lt:5 — both exclusive; tightest is lt:3
-    // eq:3 should be unsatisfiable (excluded by lt:3)
-    unsat(
-      wire(
-        { op: "lt", field: "x", value: 3 },
-        { op: "lt", field: "x", value: 5 },
-        { op: "eq", field: "x", value: 3 },
-      ),
-    );
-  });
-
-  test("lt+lt: a value strictly below tighter bound is satisfiable", () => {
-    ok(
-      wire(
-        { op: "lt", field: "x", value: 3 },
-        { op: "lt", field: "x", value: 5 },
-        { op: "eq", field: "x", value: 2 },
-      ),
-    );
-  });
-
-  test("lte+lte: tightest upper bound wins — lte:3 AND lte:5 → upper bound is lte:3", () => {
-    // lte:3 AND lte:5 — both inclusive; tightest is lte:3
-    // eq:4 should be unsatisfiable (above lte:3)
-    unsat(
-      wire(
-        { op: "lte", field: "x", value: 3 },
-        { op: "lte", field: "x", value: 5 },
-        { op: "eq", field: "x", value: 4 },
-      ),
-    );
-  });
-
-  test("lte+lte: a value at the tighter bound is satisfiable", () => {
-    ok(
-      wire(
-        { op: "lte", field: "x", value: 3 },
-        { op: "lte", field: "x", value: 5 },
-        { op: "eq", field: "x", value: 3 },
-      ),
-    );
-  });
-});
-
-// ---------------------------------------------------------------------------
-// tightenLower — boundary precision
-// Line 104: if (c < 0 || (c === 0 && inclusive === false && group.lo.inclusive === true))
-//   → update lo only when new bound is strictly greater, OR equal with new being exclusive
-//     and existing being inclusive (makes the interval strictly tighter).
-// ---------------------------------------------------------------------------
-describe("tightenLower — boundary logic (line 104)", () => {
-  // c < 0 case: new value > existing lo.value → tighten
-  test("gt:3 AND gt:5: lower bound tightens from 3 to 5 — eq:4 unsatisfiable", () => {
-    // After tighten: lo = gt:5. eq:4 < gt:5 → unsat.
-    unsat(
-      wire(
-        { op: "gt", field: "x", value: 3 },
-        { op: "gt", field: "x", value: 5 },
-        { op: "eq", field: "x", value: 4 },
-      ),
-    );
-  });
-
-  test("gt:5 AND gt:3: lower bound stays at 5 — eq:4 unsatisfiable", () => {
-    // Order reversed — gt:5 first, then gt:3 (c > 0, no tighten). lo stays gt:5.
-    unsat(
-      wire(
-        { op: "gt", field: "x", value: 5 },
-        { op: "gt", field: "x", value: 3 },
-        { op: "eq", field: "x", value: 4 },
-      ),
-    );
-  });
-
-  // c === 0, inclusive=false (new: gt), group.lo.inclusive=true (existing: gte) → tighten to gt
-  test("gte:5 then gt:5: exclusive beats inclusive at same value — eq:5 unsatisfiable", () => {
-    // gte:5 (inclusive=true), then gt:5 (inclusive=false, c=0) → tighten to gt:5.
-    // eq:5 is at boundary of gt:5 → unsat.
-    unsat(
-      wire(
-        { op: "gte", field: "x", value: 5 },
-        { op: "gt", field: "x", value: 5 },
-        { op: "eq", field: "x", value: 5 },
-      ),
-    );
-  });
-
-  test("gte:5 then gt:5: value above boundary still satisfiable", () => {
-    ok(
-      wire(
-        { op: "gte", field: "x", value: 5 },
-        { op: "gt", field: "x", value: 5 },
-        { op: "eq", field: "x", value: 6 },
-      ),
-    );
-  });
-
-  // c === 0, inclusive=true (new: gte), group.lo.inclusive=false (existing: gt) → do NOT tighten
-  test("gt:5 then gte:5: inclusive does NOT beat exclusive — eq:5 still unsatisfiable", () => {
-    // gt:5 (inclusive=false) first, then gte:5 (inclusive=true, c=0) → no tighten, lo stays gt:5.
-    // eq:5 is at boundary of gt:5 → unsat.
-    unsat(
-      wire(
-        { op: "gt", field: "x", value: 5 },
-        { op: "gte", field: "x", value: 5 },
-        { op: "eq", field: "x", value: 5 },
-      ),
-    );
-  });
-
-  // c === 0, both inclusive (gte+gte at same value) → no tighten needed, stays same
-  test("gte:5 AND gte:5: idempotent — eq:5 satisfiable, eq:4 not", () => {
-    ok(
-      wire(
-        { op: "gte", field: "x", value: 5 },
-        { op: "gte", field: "x", value: 5 },
-        { op: "eq", field: "x", value: 5 },
-      ),
-    );
-    unsat(
-      wire(
-        { op: "gte", field: "x", value: 5 },
-        { op: "gte", field: "x", value: 5 },
-        { op: "eq", field: "x", value: 4 },
-      ),
-    );
-  });
-
-  // c === 0, both exclusive (gt+gt at same value) → no tighten needed, stays same
-  test("gt:5 AND gt:5: idempotent — eq:5 unsatisfiable, eq:6 satisfiable", () => {
-    unsat(
-      wire(
-        { op: "gt", field: "x", value: 5 },
-        { op: "gt", field: "x", value: 5 },
-        { op: "eq", field: "x", value: 5 },
-      ),
-    );
-    ok(
-      wire(
-        { op: "gt", field: "x", value: 5 },
-        { op: "gt", field: "x", value: 5 },
-        { op: "eq", field: "x", value: 6 },
-      ),
-    );
-  });
-
-  // c > 0, new=exclusive (gt): gte:5 then gt:3 — new bound is WEAKER; must NOT tighten.
-  // This kills the LogicalOperator mutant `c === 0 || inclusive === false` on line 104.
-  // With the mutant: c > 0, inclusive=false → (0||true) = true → incorrectly update lo to gt:3.
-  // eq:4 would then be satisfiable (4 > gt:3), but correct answer is UNSAT (4 < gte:5).
-  test("gte:5 AND gt:3: weaker exclusive bound does NOT replace stronger inclusive — eq:4 unsatisfiable", () => {
-    unsat(
-      wire(
-        { op: "gte", field: "x", value: 5 },
-        { op: "gt", field: "x", value: 3 },
-        { op: "eq", field: "x", value: 4 },
-      ),
-    );
-  });
-
-  test("gte:5 AND gt:3: value at exact inclusive boundary still satisfiable", () => {
-    ok(
-      wire(
-        { op: "gte", field: "x", value: 5 },
-        { op: "gt", field: "x", value: 3 },
-        { op: "eq", field: "x", value: 5 },
-      ),
-    );
-  });
-
-  // c > 0, new=exclusive (gt): gt:5 then gt:3 — new is weaker exclusive, stays at gt:5
-  test("gt:5 AND gt:3: weaker exclusive bound does NOT replace stronger — eq:4 unsatisfiable", () => {
-    unsat(
-      wire(
-        { op: "gt", field: "x", value: 5 },
-        { op: "gt", field: "x", value: 3 },
-        { op: "eq", field: "x", value: 4 },
-      ),
-    );
+// Pinpoint the bound-tightening and interval-emptiness comparisons: the
+// property tests above sample these sparsely, so each tie / strictness /
+// weaker-bound-arrives-later case is pinned here. `sat` = accepted.
+describe("bound tightening and interval emptiness (single field)", () => {
+  test.each<[string, boolean]>([
+    // lower bounds: the tighter one wins regardless of arrival order
+    ["gte:5 gte:3 eq:4", false],
+    ["gte:5 gte:3 eq:5", true],
+    ["gt:3 gt:5 eq:4", false],
+    ["gt:5 gt:3 eq:4", false],
+    ["gte:5 gt:5 eq:5", false],
+    ["gte:5 gt:5 eq:6", true],
+    ["gt:5 gte:5 eq:5", false],
+    ["gte:5 gte:5 eq:5", true],
+    ["gte:5 gte:5 eq:4", false],
+    ["gt:5 gt:5 eq:5", false],
+    ["gt:5 gt:5 eq:6", true],
+    ["gte:5 gt:3 eq:4", false],
+    ["gte:5 gt:3 eq:5", true],
+    // upper bounds
+    ["lt:3 lt:5 eq:3", false],
+    ["lt:3 lt:5 eq:2", true],
+    ["lt:5 lt:3 eq:4", false],
+    ["lt:3 lt:5 eq:4", false],
+    ["lte:3 lte:5 eq:4", false],
+    ["lte:3 lte:5 eq:3", true],
+    ["lte:5 lt:5 eq:5", false],
+    ["lte:5 lt:5 eq:4", true],
+    ["lt:5 lte:5 eq:5", false],
+    ["lte:5 lte:5 eq:5", true],
+    ["lte:5 lte:5 eq:6", false],
+    ["lt:5 lt:5 eq:5", false],
+    ["lt:5 lt:5 eq:4", true],
+    ["lte:3 lt:5 eq:4", false],
+    ["lte:3 lt:5 eq:3", true],
+    // interval emptiness: inverted, then ties with a strict side
+    ["gt:5 lt:3", false],
+    ["gt:5 lte:3", false],
+    ["gte:5 lt:3", false],
+    ["gte:5 lte:3", false],
+    ["gt:5 lt:5", false],
+    ["gt:5 lte:5", false],
+    ["gte:5 lt:5", false],
+    ["gte:5 lte:5", true],
+    ["gt:3 lt:10", true],
+    ["gte:3 lte:10", true],
+    ["gt:4 lt:5", true],
+    ["gt:4 lt:6 eq:5", true],
+  ])("%s", (spec, sat) => {
+    if (sat) {
+      ok(parse(spec));
+    } else {
+      unsat(parse(spec));
+    }
   });
 });
 
@@ -484,166 +337,6 @@ describe("tightenLower — type-incompatible lower bounds (line 93)", () => {
     unsatWithField(
       wire({ op: "gte", field: "myField", value: 1 }, { op: "gte", field: "myField", value: "b" }),
       "myField",
-    );
-  });
-});
-
-// ---------------------------------------------------------------------------
-// tightenUpper — boundary precision
-// Line 126: if (c > 0 || (c === 0 && inclusive === false && group.hi.inclusive === true))
-//   → update hi only when new bound is strictly less, OR equal with new being exclusive
-//     and existing being inclusive.
-// ---------------------------------------------------------------------------
-describe("tightenUpper — boundary logic (line 126)", () => {
-  // c > 0 case: new value < existing hi.value → tighten
-  test("lt:5 AND lt:3: upper bound tightens from 5 to 3 — eq:4 unsatisfiable", () => {
-    unsat(
-      wire(
-        { op: "lt", field: "x", value: 5 },
-        { op: "lt", field: "x", value: 3 },
-        { op: "eq", field: "x", value: 4 },
-      ),
-    );
-  });
-
-  test("lt:3 AND lt:5: upper bound stays at 3 — eq:4 unsatisfiable", () => {
-    unsat(
-      wire(
-        { op: "lt", field: "x", value: 3 },
-        { op: "lt", field: "x", value: 5 },
-        { op: "eq", field: "x", value: 4 },
-      ),
-    );
-  });
-
-  // c === 0, inclusive=false (new: lt), group.hi.inclusive=true (existing: lte) → tighten to lt
-  test("lte:5 then lt:5: exclusive beats inclusive at same value — eq:5 unsatisfiable", () => {
-    unsat(
-      wire(
-        { op: "lte", field: "x", value: 5 },
-        { op: "lt", field: "x", value: 5 },
-        { op: "eq", field: "x", value: 5 },
-      ),
-    );
-  });
-
-  test("lte:5 then lt:5: value below boundary still satisfiable", () => {
-    ok(
-      wire(
-        { op: "lte", field: "x", value: 5 },
-        { op: "lt", field: "x", value: 5 },
-        { op: "eq", field: "x", value: 4 },
-      ),
-    );
-  });
-
-  // c === 0, inclusive=true (new: lte), group.hi.inclusive=false (existing: lt) → do NOT tighten
-  test("lt:5 then lte:5: inclusive does NOT beat exclusive — eq:5 still unsatisfiable", () => {
-    unsat(
-      wire(
-        { op: "lt", field: "x", value: 5 },
-        { op: "lte", field: "x", value: 5 },
-        { op: "eq", field: "x", value: 5 },
-      ),
-    );
-  });
-
-  // c === 0, both inclusive (lte+lte at same value) → no tighten needed
-  test("lte:5 AND lte:5: idempotent — eq:5 satisfiable, eq:6 not", () => {
-    ok(
-      wire(
-        { op: "lte", field: "x", value: 5 },
-        { op: "lte", field: "x", value: 5 },
-        { op: "eq", field: "x", value: 5 },
-      ),
-    );
-    unsat(
-      wire(
-        { op: "lte", field: "x", value: 5 },
-        { op: "lte", field: "x", value: 5 },
-        { op: "eq", field: "x", value: 6 },
-      ),
-    );
-  });
-
-  // c === 0, both exclusive (lt+lt at same value) → no tighten needed
-  test("lt:5 AND lt:5: idempotent — eq:5 unsatisfiable, eq:4 satisfiable", () => {
-    unsat(
-      wire(
-        { op: "lt", field: "x", value: 5 },
-        { op: "lt", field: "x", value: 5 },
-        { op: "eq", field: "x", value: 5 },
-      ),
-    );
-    ok(
-      wire(
-        { op: "lt", field: "x", value: 5 },
-        { op: "lt", field: "x", value: 5 },
-        { op: "eq", field: "x", value: 4 },
-      ),
-    );
-  });
-
-  // c < 0, new=exclusive (lt): lte:3 then lt:5 — new bound is WEAKER; must NOT tighten.
-  // This kills the LogicalOperator mutant `c === 0 || inclusive === false` on line 126.
-  // With the mutant: c < 0, inclusive=false → (0||true) = true → incorrectly update hi to lt:5.
-  // eq:4 should be UNSAT (4 > lte:3 is fine but 4 < lte:3 → lte:3 means hi=3, eq:4 > 3 → unsat).
-  // Wait: lte:3 then lt:5. c = compareScalar(3, 5) = 3-5 = -2 < 0. hi = lte:3, then lt:5.
-  // c < 0 means hi(3) < new(5), so hi is already tighter. Normal code: c < 0 → no update.
-  // BUT the condition is `c > 0` for tightenUpper: c > 0 means old > new (new is smaller = tighter).
-  // c < 0 means old < new (new is LARGER = WEAKER). So c < 0 → do NOT tighten. Good.
-  // The mutant `c === 0 || inclusive === false` would fire when c < 0 (well, no — wait):
-  // The full condition is: `c > 0 || (c === 0 && inclusive === false && group.hi.inclusive === true)`
-  // Mutant: `c > 0 || (c === 0 || inclusive === false) && group.hi.inclusive === true`
-  // Actually the mutation is `c === 0 && inclusive → c === 0 || inclusive` between just those two.
-  // So: `c > 0 || ((c === 0 || inclusive === false) && group.hi.inclusive === true)`
-  // When c < 0 (old=3, new=5, 3-5=-2 < 0): mutant = `false || ((false || false) && true)` = false. No change.
-  // Hmm, the mutation is on the && between c===0 and inclusive===false:
-  // Original: c > 0 || (c === 0 && inclusive === false && group.hi.inclusive === true)
-  // Mutant:   c > 0 || (c === 0 || inclusive === false) && ...
-  // This means: fire when c > 0 OR (c === 0 OR inclusive === false) AND old is inclusive.
-  // When c < 0 AND inclusive = false AND old is inclusive: mutant fires!
-  // Example: lte:3 (old=inclusive) then lt:5 (new=exclusive but weaker). c = 3-5 = -2 < 0.
-  // Correct: don't update (hi stays lte:3). Mutant: (c===0||false)&&true = false → still no update. Wait.
-  // Actually: old.value=3, new.value=5. c = compareScalar(3, 5) = -2. So c > 0 is false.
-  // Mutant part: (c===0 || inclusive===false) = (false || true) = true. AND old.inclusive=true. → true.
-  // So mutant DOES fire: updates hi to {5, false}. Now lte:3 becomes lt:5.
-  // eq:4 with lt:5: 4 < 5 → SAT. But with original lte:3: eq:4 > 3 → UNSAT.
-  test("lte:3 AND lt:5: weaker exclusive bound does NOT replace tighter inclusive — eq:4 unsatisfiable", () => {
-    unsat(
-      wire(
-        { op: "lte", field: "x", value: 3 },
-        { op: "lt", field: "x", value: 5 },
-        { op: "eq", field: "x", value: 4 },
-      ),
-    );
-  });
-
-  test("lte:3 AND lt:5: value at exact inclusive boundary still satisfiable", () => {
-    ok(
-      wire(
-        { op: "lte", field: "x", value: 3 },
-        { op: "lt", field: "x", value: 5 },
-        { op: "eq", field: "x", value: 3 },
-      ),
-    );
-  });
-
-  // c < 0, new=exclusive (lt): lt:3 then lt:5 — new is weaker, stays at lt:3
-  test("lt:3 AND lt:5: weaker exclusive bound does NOT replace stronger — eq:2 satisfiable, eq:3 not", () => {
-    ok(
-      wire(
-        { op: "lt", field: "x", value: 3 },
-        { op: "lt", field: "x", value: 5 },
-        { op: "eq", field: "x", value: 2 },
-      ),
-    );
-    unsat(
-      wire(
-        { op: "lt", field: "x", value: 3 },
-        { op: "lt", field: "x", value: 5 },
-        { op: "eq", field: "x", value: 3 },
-      ),
     );
   });
 });
@@ -711,69 +404,6 @@ describe("intersectInSets — empty-sets input", () => {
 //   empty interval when lo > hi OR lo == hi with either side strict
 // ---------------------------------------------------------------------------
 describe("range interval emptiness (line 181)", () => {
-  // c > 0: lo > hi → empty regardless of inclusivity
-  test("gt:5 AND lt:3: inverted interval → UnsatisfiablePredicate", () => {
-    unsat(wire({ op: "gt", field: "x", value: 5 }, { op: "lt", field: "x", value: 3 }));
-  });
-
-  test("gt:5 AND lte:3: inverted interval → UnsatisfiablePredicate", () => {
-    unsat(wire({ op: "gt", field: "x", value: 5 }, { op: "lte", field: "x", value: 3 }));
-  });
-
-  test("gte:5 AND lt:3: inverted interval → UnsatisfiablePredicate", () => {
-    unsat(wire({ op: "gte", field: "x", value: 5 }, { op: "lt", field: "x", value: 3 }));
-  });
-
-  test("gte:5 AND lte:3: inverted interval → UnsatisfiablePredicate", () => {
-    unsat(wire({ op: "gte", field: "x", value: 5 }, { op: "lte", field: "x", value: 3 }));
-  });
-
-  // c === 0, lo strict: gt:5 AND lt:5 → empty (point excluded on both sides)
-  test("gt:5 AND lt:5: degenerate empty interval (both strict) → UnsatisfiablePredicate", () => {
-    unsat(wire({ op: "gt", field: "x", value: 5 }, { op: "lt", field: "x", value: 5 }));
-  });
-
-  // c === 0, lo strict: gt:5 AND lte:5 → empty (lo is strict so 5 excluded)
-  test("gt:5 AND lte:5: degenerate empty interval (lo strict) → UnsatisfiablePredicate", () => {
-    unsat(wire({ op: "gt", field: "x", value: 5 }, { op: "lte", field: "x", value: 5 }));
-  });
-
-  // c === 0, hi strict: gte:5 AND lt:5 → empty (hi is strict so 5 excluded)
-  test("gte:5 AND lt:5: degenerate empty interval (hi strict) → UnsatisfiablePredicate", () => {
-    unsat(wire({ op: "gte", field: "x", value: 5 }, { op: "lt", field: "x", value: 5 }));
-  });
-
-  // c === 0, both inclusive: gte:5 AND lte:5 → satisfiable (single point {x:5})
-  test("gte:5 AND lte:5: single-point interval (both inclusive) → satisfiable", () => {
-    ok(wire({ op: "gte", field: "x", value: 5 }, { op: "lte", field: "x", value: 5 }));
-  });
-
-  // Normal open interval
-  test("gt:3 AND lt:10: open interval → satisfiable", () => {
-    ok(wire({ op: "gt", field: "x", value: 3 }, { op: "lt", field: "x", value: 10 }));
-  });
-
-  test("gte:3 AND lte:10: closed interval → satisfiable", () => {
-    ok(wire({ op: "gte", field: "x", value: 3 }, { op: "lte", field: "x", value: 10 }));
-  });
-
-  // Adjacent strict values
-  test("gt:4 AND lt:6: interior point exists → satisfiable (eq:5)", () => {
-    ok(
-      wire(
-        { op: "gt", field: "x", value: 4 },
-        { op: "lt", field: "x", value: 6 },
-        { op: "eq", field: "x", value: 5 },
-      ),
-    );
-  });
-
-  test("gt:4 AND lt:5: no integer in interval → but assertWireSatisfiable only checks bounds, not domain", () => {
-    // (4, 5) is non-empty over reals — assertWireSatisfiable checks lo < hi with strictness,
-    // not integer-domain emptiness. This should be accepted (lo=4, hi=5, c < 0 → not empty).
-    ok(wire({ op: "gt", field: "x", value: 4 }, { op: "lt", field: "x", value: 5 }));
-  });
-
   // Check that error messages include the actual field name (kills ArrayDeclaration → [] mutants
   // that replace `formatPath([field])` with `formatPath([])` which produces "<root>" instead).
   test("empty interval error message includes the field name", () => {
