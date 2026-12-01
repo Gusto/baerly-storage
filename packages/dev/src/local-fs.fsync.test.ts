@@ -17,6 +17,7 @@ const shim = vi.hoisted(() => ({
   events: [] as string[],
   /** When set, opening a directory for fsync fails with this errno code. */
   dirOpenError: undefined as string | undefined,
+  beforeSync: undefined as ((path: string) => Promise<void>) | undefined,
 }));
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -37,6 +38,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       );
       const sync = handle.sync.bind(handle);
       handle.sync = async () => {
+        await shim.beforeSync?.(path);
         await sync();
         shim.events.push(`sync ${name(path)}`);
       };
@@ -61,6 +63,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   shim.dirOpenError = undefined;
+  shim.beforeSync = undefined;
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -97,7 +100,7 @@ test("an ifMatch put follows the same order", async () => {
     shim.events.length = 0;
     await storage.put("a/cas.json", body, { ifMatch: first.etag });
   });
-  expect(events.map((e) => e.split(" ")[0])).toEqual(["sync", "rename", "sync"]);
+  expect(events.slice(-3).map((e) => e.split(" ")[0])).toEqual(["sync", "rename", "sync"]);
 });
 
 test("a create-only put that loses to an existing key publishes nothing", async () => {
@@ -108,21 +111,77 @@ test("a create-only put that loses to an existing key publishes nothing", async 
       code: "WriteConflict",
     });
   });
-  expect(events).toEqual(["sync <temp>"]);
+  expect(events.at(-1)).toBe("sync <temp>");
+  expect(events.every((event) => event.startsWith("sync "))).toBe(true);
 });
 
-test("a put that creates directories fsyncs each new one into its parent first", async () => {
+test("a put fsyncs each ancestor before publishing into new directories", async () => {
   const events = await putEvents((storage) => storage.put("x/y/z.json", body));
   // `x` into the root, `y` into `x`, then the put itself.
-  expect(events.map((e) => (e.startsWith("sync <temp>") ? e : e.split(" ")[0]))).toEqual([
+  expect(events.slice(-5).map((e) => (e.startsWith("sync <temp>") ? e : e.split(" ")[0]))).toEqual([
     "sync",
     "sync",
     "sync <temp>",
     "rename",
     "sync",
   ]);
-  expect(events[0]).toBe(`sync ${root}`);
-  expect(events[1]!.startsWith(`sync ${root}/`)).toBe(true);
+  expect(events.at(-5)).toBe(`sync ${root}`);
+  expect(events.at(-4)!.startsWith(`sync ${root}/`)).toBe(true);
+});
+
+test("a put persists every newly created ancestor of a missing bucket root", async () => {
+  const bucket = join(root, "new", "bucket");
+  const storage = new LocalFsStorage({ root: bucket });
+  shim.events.length = 0;
+  await storage.put("item.json", body);
+  const published = shim.events.findIndex((event) => event.startsWith("rename "));
+  expect(shim.events.slice(0, published)).toContain(`sync ${root}`);
+  expect(shim.events.slice(0, published)).toContain(`sync ${join(root, "new")}`);
+});
+
+test.each(["same instance", "separate instance"])(
+  "a concurrent put through the %s persists ancestors while their creator is paused before fsync",
+  async (instance) => {
+    const storage = new LocalFsStorage({ root });
+    await storage.put("warm.json", body);
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    shim.beforeSync = async (path) => {
+      if (path === root) {
+        shim.beforeSync = undefined;
+        entered.resolve();
+        await resume.promise;
+      }
+    };
+    const creator = storage.put("x/y/first.json", body);
+    try {
+      await entered.promise;
+      shim.events.length = 0;
+      const concurrent = instance === "same instance" ? storage : new LocalFsStorage({ root });
+      await concurrent.put("x/y/second.json", body);
+      expect(shim.events).toContain(`sync ${root}`);
+      expect(shim.events).toContain(`sync ${join(root, "x")}`);
+    } finally {
+      resume.resolve();
+      await creator;
+    }
+  },
+);
+
+test("a retry persists directories left behind by a failed ancestor fsync", async () => {
+  const storage = new LocalFsStorage({ root });
+  await storage.put("warm.json", body);
+  shim.beforeSync = async (path) => {
+    if (path === root) {
+      shim.beforeSync = undefined;
+      throw Object.assign(new Error("ancestor fsync failed"), { code: "EIO" });
+    }
+  };
+  await expect(storage.put("x/y/first.json", body)).rejects.toBeInstanceOf(Error);
+  shim.events.length = 0;
+  await storage.put("x/y/retry.json", body);
+  expect(shim.events).toContain(`sync ${root}`);
+  expect(shim.events).toContain(`sync ${join(root, "x")}`);
 });
 
 test.each(["EINVAL", "EBADF", "ENOTSUP", "EPERM", "EACCES", "EISDIR"])(

@@ -121,28 +121,27 @@ const syncDirectory = async (dir: string, fsync: boolean): Promise<void> => {
 };
 
 /**
- * fsync the parent of each directory `mkdir(…, { recursive: true })`
- * created, from `first` (the shallowest, as `mkdir` returns it) down to
- * `leaf`, so the new directory entries survive power loss with the object
- * published inside them.
+ * Persist each ancestor directory entry before publishing an object.
+ * Existence does not imply durability: another put may have just made a
+ * directory, or a previous put may have failed before syncing it. Cache
+ * only completed syncs; concurrent callers may safely repeat pending ones.
+ * The adapter never removes directories, so a successful sync stays valid.
  */
-const syncCreatedDirectories = async (
-  first: string | undefined,
+const syncDirectoryAncestors = async (
   leaf: string,
   fsync: boolean,
+  durableDirectories: Set<string>,
 ): Promise<void> => {
-  if (first === undefined || !fsync) {
+  if (!fsync) {
     return;
   }
-  const created: string[] = [];
-  for (let dir = leaf; dir.length >= first.length; dir = dirname(dir)) {
-    created.push(dir);
-    if (dir === first) {
-      break;
-    }
+  const pending: string[] = [];
+  for (let dir = leaf; dirname(dir) !== dir && !durableDirectories.has(dir); dir = dirname(dir)) {
+    pending.push(dir);
   }
-  for (const dir of created.toReversed()) {
+  for (const dir of pending.toReversed()) {
     await syncDirectory(dirname(dir), fsync);
+    durableDirectories.add(dir);
   }
 };
 
@@ -208,10 +207,10 @@ const compareKeysUtf8 = (a: string, b: string): number => {
  * makes this adapter useful for fixture-based tests.
  *
  * Writes are all-or-nothing, as the `Storage.put` contract requires: a
- * put fsyncs the parent of any directory it had to create, writes and
- * fsyncs a temp, publishes it with `rename(2)` (or `link(2)` for
- * create-only), then fsyncs the destination directory before it
- * resolves. A reader never sees a partially-written file, and a put that
+ * put ensures every ancestor directory entry is durable, writes and fsyncs
+ * a temp, publishes it with `rename(2)` (or `link(2)` for create-only),
+ * then fsyncs the destination directory before it resolves. A reader never
+ * sees a partially-written file, and a put that
  * resolved survives power loss with its whole body; a crash before the
  * publish leaves only the hidden temp. A filesystem that cannot fsync a
  * directory (see `DIRECTORY_FSYNC_UNSUPPORTED`) skips that step, and
@@ -271,6 +270,8 @@ export class LocalFsStorage implements Storage {
   #formatChecked = false;
   /** See {@link LocalFsStorageOptions.fsync}. */
   readonly #fsync: boolean;
+  /** Directories whose parent entry this instance has successfully synced. */
+  readonly #durableDirectories = new Set<string>();
 
   constructor(opts: LocalFsStorageOptions) {
     this.#root = resolve(opts.root);
@@ -304,8 +305,8 @@ export class LocalFsStorage implements Storage {
     await this.#ensureFormat(true);
     // Create the parent before taking the lock, so the `realpath` behind
     // `#lockKey` has a directory to canonicalize.
-    const firstCreated = await mkdir(dirname(path), { recursive: true });
-    await syncCreatedDirectories(firstCreated, dirname(path), this.#fsync);
+    await mkdir(dirname(path), { recursive: true });
+    await syncDirectoryAncestors(dirname(path), this.#fsync, this.#durableDirectories);
     // Every mutation of a key is serialized against every other. `ifMatch`
     // is the reason: it reads the current body, compares etags, and only
     // then publishes, with awaited fs ops in between — so unguarded, two
