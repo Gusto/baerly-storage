@@ -419,13 +419,69 @@ describe("insert: the first I for an _id wins", () => {
     await expect(rowOf(inner, id)).resolves.toBeUndefined();
   });
 
-  test("a minted first attempt after a delete of the _id lands", async () => {
+  test("a minted first attempt after a delete of the _id writes nothing", async () => {
     const { inner, a, b } = await setup();
     const id = uuidv7();
     await mintedInsert(b, { _id: id, by: "B" });
     await runWithContext(MAINTENANCE_OFF, () => b.collection(COLL).delete(id));
-    await expect(mintedInsert(a, { _id: id, by: "A" })).resolves.toEqual({ _id: id });
-    await expect(opsFor(inner, id)).resolves.toEqual(["I", "D", "I"]);
+    const obs = countingContext();
+    await expect(mintedInsert(a, { _id: id, by: "A" }, obs)).resolves.toEqual({ _id: id });
+    expect(replays(obs)).toBe(1);
+    await expect(opsFor(inner, id)).resolves.toEqual(["I", "D"]);
+    await expect(rowOf(inner, id)).resolves.toBeUndefined();
+  });
+
+  describe("a stalled minted first attempt after its resend committed and a peer deleted the row", () => {
+    // The SDK's first attempt A stalls; its resend R commits the I and a
+    // peer deletes the row. A must not re-insert it, wherever it stalled.
+    const race = async (gate: Match, beforeRelease?: (inner: MemoryStorage) => Promise<void>) => {
+      const { inner, a, aGate, b } = await setup();
+      const held = aGate.hold(gate);
+      const id = uuidv7();
+      const body = { _id: id, title: "t" };
+
+      const pending = mintedInsert(a, body);
+      await held.reached;
+      await expect(resentInsert(b, body)).resolves.toEqual({ _id: id });
+      await runWithContext(MAINTENANCE_OFF, () => b.collection(COLL).delete(id));
+      await beforeRelease?.(inner);
+      held.release();
+      return { inner, id, body, result: await pending };
+    };
+
+    test("(a) the check read folds R's I and the D: replays from the read's tail", async () => {
+      const { inner, id, result } = await race(nthCurrentJsonGet(1));
+      expect(result).toEqual({ _id: id });
+      await expect(opsFor(inner, id)).resolves.toEqual(["I", "D"]);
+      await expect(rowOf(inner, id)).resolves.toBeUndefined();
+    });
+
+    test("(b) R's I and the D land in the writer's window: the insert guard replays", async () => {
+      const { inner, id, result } = await race(nthCurrentJsonGet(2));
+      expect(result).toEqual({ _id: id });
+      await expect(opsFor(inner, id)).resolves.toEqual(["I", "D"]);
+      await expect(rowOf(inner, id)).resolves.toBeUndefined();
+    });
+
+    test("(c) A's create loses its slot to R's I and the probe passes the D: replays", async () => {
+      const { inner, id, result } = await race(logCreate);
+      expect(result).toEqual({ _id: id });
+      await expect(opsFor(inner, id)).resolves.toEqual(["I", "D"]);
+      await expect(rowOf(inner, id)).resolves.toBeUndefined();
+    });
+
+    test("(a) residual: a fold that absorbed R's I and the D before the check read lets A commit", async () => {
+      // The read's tail no longer holds either entry, and finding them in
+      // the folded log would cost GETs on every first attempt.
+      const { inner, id, body, result } = await race(nthCurrentJsonGet(1), async (s) => {
+        await expect(
+          compact({ storage: s, currentJsonKey: CURRENT_KEY }, { minEntriesToCompact: 1 }),
+        ).resolves.toMatchObject({ written: true, logSeqStartAfter: 3 });
+      });
+      expect(result).toEqual({ _id: id });
+      await expect(opsFor(inner, id)).resolves.toEqual(["I", "D", "I"]);
+      await expect(rowOf(inner, id)).resolves.toEqual(body);
+    });
   });
 
   test("an insert after a delete of the _id lands", async () => {
