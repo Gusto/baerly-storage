@@ -383,8 +383,9 @@ const readMintedId = (body: unknown, doc: Record<string, unknown>): string | und
  * Read the optional `resend` and `elapsedMs` of a `POST /v1/c/:collection`
  * body. An SDK sets `resend: true` on every attempt after the first of an
  * insert it minted the `_id` for, with `elapsedMs`: the milliseconds since
- * it sent the first attempt, on its monotonic clock. The server then
- * treats any entry for the `_id` since that attempt as its commit (see
+ * it sent the first attempt, using its larger wall and monotonic elapsed
+ * times. The server treats any entry for the `_id` since that attempt as
+ * its commit (see
  * `runInsert`). The first attempt omits both. A server that predates the
  * fields ignores them, as it ignores any body key it does not read.
  *

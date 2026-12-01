@@ -281,13 +281,40 @@ describe("request minted-insert transport retry", () => {
     await expect(calls[1]!.json()).resolves.toMatchObject({ resend: true });
   });
 
-  test("every attempt after the first carries resend and the monotonic time since the first send", async () => {
+  test("a resend preserves nested document values captured by the first send", async () => {
+    const body = { doc: { _id: "m", nested: { balance: 100 } }, mintedId: "m" };
+    const calls: Request[] = [];
+    const ctx: RequestContext = {
+      baseUrl: "http://x",
+      headers: new Headers(),
+      fetch: async (req) => {
+        calls.push(req);
+        if (calls.length === 1) {
+          body.doc.nested.balance = 0;
+          return bare(502);
+        }
+        return created();
+      },
+    };
+    await expect(
+      settle(request(ctx, { method: "POST", path: "/v1/c/t", body, mintedInsert: true })),
+    ).resolves.toEqual({ _id: "m" });
+    expect(calls).toHaveLength(2);
+    for (const req of calls) {
+      await expect(req.json()).resolves.toMatchObject({ doc: { nested: { balance: 100 } } });
+    }
+  });
+
+  test("monotonic elapsed time protects retries from a backward wall-clock correction", async () => {
     // performance.now() at the first send, then at each resend.
     const clock = [100, 1350.2, 4000];
     const now = vi.spyOn(performance, "now").mockImplementation(() => clock.shift() ?? 4000);
+    const wallClock = [60_000, 30_000, 31_000];
+    const wallNow = vi.spyOn(Date, "now").mockImplementation(() => wallClock.shift() ?? 31_000);
     const { ctx, calls } = scripted([bare(502)]);
     await settle(insertMinted(ctx)).catch(() => undefined);
     now.mockRestore();
+    wallNow.mockRestore();
     const bodies = await Promise.all(calls.map((c) => c.json()));
     expect(REQUEST_RETRY_MAX_ATTEMPTS).toBe(3);
     // Rounded up: a larger elapsedMs only makes the server search further back.

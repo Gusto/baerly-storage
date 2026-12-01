@@ -764,9 +764,9 @@ const withLiveBefore = (
  * **Resend recognition.** `opts.resend` (with `mintedId`; the HTTP body's
  * `resend` and `elapsedMs`, which the SDK sets on every attempt after the
  * first) marks the call as a resend of an insert whose first attempt may
- * have committed, sent `elapsedMs` before this one by the client's
- * monotonic clock. Any live row for `_id` is then that commit, whatever
- * its body; with no live row, the log back to the first attempt
+ * have committed, sent `elapsedMs` before this one using the client's larger
+ * wall and monotonic elapsed times. Any live row for `_id` is that commit,
+ * whatever its body; with no live row, the log back to the first attempt
  * (`resendCommitFloorMs`) is searched (`findResendPriorEntry`), and any
  * `I` / `U` / `D` of `_id` there is that commit too, since deleted or
  * updated by a peer. Either way the call returns `{ _id }` and writes
@@ -810,9 +810,10 @@ export const runInsert = async <T extends DocumentData>(
   opts?: {
     readonly mintedId?: string;
     /**
-     * A resend, sent `elapsedMs` after the first attempt (client monotonic
-     * clock), arriving at `arrivedAtMs` on this server's clock (default:
-     * when `runInsert` starts; the HTTP route passes the request's arrival).
+     * A resend, sent `elapsedMs` after the first attempt (larger of client
+     * wall and monotonic elapsed times), arriving at `arrivedAtMs` on
+     * this server's clock (default: when `runInsert` starts; the HTTP
+     * route passes the request's arrival).
      */
     readonly resend?: { readonly elapsedMs: number; readonly arrivedAtMs?: number };
   },
