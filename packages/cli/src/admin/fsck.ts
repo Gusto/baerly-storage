@@ -10,17 +10,20 @@
  *      from a single LIST of `log/` plus `current.json.tail_hint`
  *      (max(highest present seq + 1, tail_hint)), and every seq from
  *      `log_seq_start` up to that tail must be present.
- *      This is a presence/hole check by key, NOT a per-entry decode:
- *      fsck does not GET and parse each `log/<seq>.json`, so it does
- *      not assert every entry is well-formed JSON or carries the locked
- *      `op`/`collection`/`doc_id` fields. A full decode walk is
- *      intentionally omitted to keep the op count O(LIST pages); the
- *      read path validates entry shape at fold time.
- *   4. Migration preflight: the app, tenant, and collection names are
+ *   4. Every present log slot in that range is GET and run through
+ *      `decodeLogObject`, so a committed-but-corrupt slot (not UTF-8
+ *      JSON, another collection's entry, a `seq` that differs from its
+ *      key, an unknown `op`, an `I`/`U` without a post-image) is
+ *      reported as a `log-body` finding with its key and the decode
+ *      error, before a read refuses it. A slot GC'd between the LIST
+ *      and the GET is skipped. A non-decode failure (storage or
+ *      network) aborts the walk with exit 2. The op count is one LIST
+ *      plus one GET per slot in the range.
+ *   5. Migration preflight: the app, tenant, and collection names are
  *      NFC and hold no unpaired UTF-16 surrogate, and no `_id` in the
  *      snapshot holds one. `_id`s committed since the last fold live
- *      only in the log, which fsck does not decode; `admin dump --json`
- *      reports every live `_id`.
+ *      only in the log; fsck decodes the log for shape, not `_id`s, so
+ *      `admin dump --json` reports every live `_id`.
  *
  * fsck never reads or writes the legacy `index/` prefix: writers before
  * 0.7 left index markers there, but no read consults them, so they cannot
@@ -34,6 +37,7 @@
  *       (Internal / InvalidResponse) — distinguished from exit 4
  *       so CI can wire fsck as a regression gate.
  *   4 — One or more findings (orphan / hole / hash-mismatch /
+ *       an undecodable log body /
  *       a non-NFC or ill-formed app, tenant, or collection name / an
  *       ill-formed snapshot `_id`). Unique to this command; the other
  *       `baerly admin` subcommands reserve 0–3.
@@ -41,7 +45,7 @@
 
 import { type ArgsDef } from "citty";
 import { BaerlyError, readCurrentJson, type Storage } from "@baerly/protocol";
-import { loadSnapshotAsMap } from "@baerly/server/_internal/kernel";
+import { decodeLogObject, loadSnapshotAsMap } from "@baerly/server/_internal/kernel";
 import { parseBucketUri } from "../bucket-uri.ts";
 import {
   illFormedNames,
@@ -61,6 +65,9 @@ import {
   JSON_ARG,
   TENANT_ARG,
 } from "../subcommand.ts";
+
+/** Concurrent log-body GETs; matches `admin usage`'s gentle default. */
+const LOG_BODY_READS = 8;
 
 const FSCK_ARGS = {
   bucket: BUCKET_ARG,
@@ -121,7 +128,7 @@ const renderSnapshotLog = (
   lines.push(
     statusLine(
       `log range [${from},${toExcl}):`,
-      (byCheck.get("log") ?? []).length === 0,
+      (byCheck.get("log") ?? []).length === 0 && (byCheck.get("log-body") ?? []).length === 0,
       `(${context.logEntriesPresent}/${toExcl - from} entries present)`,
     ),
   );
@@ -137,7 +144,8 @@ const isFindingFinding = (f: Finding): boolean => isFindingSeverity(f.severity);
 const bundle = defineBaerlySubcommand({
   name: "admin.fsck",
   meta: {
-    description: "Read-only consistency walk for one collection.",
+    description:
+      "Read-only consistency walk for one collection (snapshot hash, log holes, log bodies).",
   },
   args: FSCK_ARGS,
   handler: async (args, ctx) => {
@@ -207,7 +215,7 @@ const bundle = defineBaerlySubcommand({
       }
     }
 
-    // ── Log range [from, tail) has no holes (presence check only). ──
+    // ── Log range [from, tail) has no holes. ──
     // LIST the log/ prefix and derive the upper bound from both listed
     // keys and `tail_hint`: under single-write commit `tail_hint` is
     // normally a lower bound, but fsck must also catch an over-claimed
@@ -243,6 +251,39 @@ const bundle = defineBaerlySubcommand({
           message: `missing log entry at seq ${s} inside [log_seq_start, tail)`,
           key: `${logPrefix}${s}.json`,
         });
+      }
+    }
+
+    // ── Every present slot in range decodes as a log entry. ────────
+    const slots: string[] = [];
+    for (let s = logFrom; s < logToExcl; s++) {
+      if (presentSeqs.has(s)) {
+        slots.push(`${logPrefix}${s}.json`);
+      }
+    }
+    for (let i = 0; i < slots.length; i += LOG_BODY_READS) {
+      const batch = slots.slice(i, i + LOG_BODY_READS);
+      const results = await Promise.all(
+        batch.map(async (key): Promise<Finding | null> => {
+          const got = await bucket.storage.get(key);
+          if (got === null) {
+            return null;
+          }
+          try {
+            decodeLogObject(key, got.body);
+            return null;
+          } catch (error) {
+            if (error instanceof BaerlyError && error.code === "InvalidResponse") {
+              return { severity: "finding", check: "log-body", message: error.message, key };
+            }
+            throw error;
+          }
+        }),
+      );
+      for (const f of results) {
+        if (f !== null) {
+          findings.push(f);
+        }
       }
     }
 

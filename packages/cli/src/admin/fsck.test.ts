@@ -166,6 +166,36 @@ describe("baerly admin fsck — consistency check and corruption findings", () =
     );
   });
 
+  test("undecodable log body → exit 4 with a log-body finding naming the key", async () => {
+    await provision(storage);
+    await seedRows(storage, 5);
+    // Overwrite a committed slot in place: the key is present, the body is not a log entry.
+    const targetKey = `${TABLE_PREFIX}/log/2.json`;
+    await storage.put(targetKey, new TextEncoder().encode("not json"));
+
+    const stdout = captureStream(process.stdout);
+    let exitCode: number;
+    try {
+      exitCode = await runFsck([
+        `--bucket=file://${root}`,
+        `--app=${APP}`,
+        `--tenant=${TENANT}`,
+        `--collection=${COLL}`,
+        "--json",
+      ]);
+    } finally {
+      stdout.restore();
+    }
+    expect(exitCode).toBe(4);
+    const envelope = JSON.parse(stdout.captured.join("").trim()) as {
+      result: { findings: { check: string; key?: string; message: string }[] };
+    };
+    const found = envelope.result.findings.filter((f) => f.check === "log-body");
+    expect(found).toHaveLength(1);
+    expect(found[0]!.key).toBe(targetKey);
+    expect(found[0]!.message).toContain("committed but corrupt");
+  });
+
   test("over-claimed tail_hint → exit 4 with findings listing missing tail seqs", async () => {
     await provision(storage);
     await seedRows(storage, 3);

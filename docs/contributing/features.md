@@ -167,7 +167,7 @@ Canonical NDJSON serialisation of one collection's materialised view (`dump`) an
 
 ## Operator CLI — `baerly admin fsck`
 
-Read-only consistency walk for one collection. Verifies `current.json` parses, the snapshot body's content hash matches its filename hash, the trusted log range `[log_seq_start, tail_hint)` has no holes. As a migration preflight it also flags non-NFC names, and names or snapshot `_id`s with an unpaired UTF-16 surrogate. It never reads the `index/` prefix. Exit 4 on any finding — distinguished from exit 2 ("command itself failed") so CI can wire `fsck` as a regression gate.
+Read-only consistency walk for one collection. Verifies `current.json` parses, the snapshot body's content hash matches its filename hash, the trusted log range `[log_seq_start, tail_hint)` has no holes, and every present slot in that range decodes as a log entry for the collection (an undecodable one is a `log-body` finding naming its key). As a migration preflight it also flags non-NFC names, and names or snapshot `_id`s with an unpaired UTF-16 surrogate. It never reads the `index/` prefix. Exit 4 on any finding — distinguished from exit 2 ("command itself failed") so CI can wire `fsck` as a regression gate.
 
 - Implementation: [`packages/cli/src/admin/fsck.ts`](../../packages/cli/src/admin/fsck.ts)
 - Tests: [`packages/cli/src/admin/fsck.test.ts`](../../packages/cli/src/admin/fsck.test.ts)
