@@ -47,8 +47,11 @@ export interface RequestOptions {
   readonly retry?: false;
   /**
    * Marks a `POST` insert whose `_id` the SDK minted and sent as `mintedId`.
-   * Only such a request may be resent after a transport failure: if the
-   * first attempt had committed, the server replays its `201 { _id }`.
+   * Only such a request may be resent after a transport failure: every
+   * attempt after the first adds `resend: true` and `elapsedMs` (time since
+   * the first attempt's send, using wall and monotonic clocks) to the body.
+   * If the first attempt had committed, the server answers `201 { _id }` and
+   * writes nothing, even after a peer deleted or updated the row.
    */
   readonly mintedInsert?: true;
   /**
@@ -249,8 +252,10 @@ const decodeFailure = async (
  *
  * - **Transport, `GET` and minted inserts** (`REQUEST_RETRY_MAX_ATTEMPTS`):
  *   a thrown `fetch` or an envelope-less 5xx, 408 or 429. A minted insert
- *   (`mintedInsert`) is resent with the same serialized body, so a commit
- *   the failure hid replays as `201 { _id }` instead of adding a row.
+ *   (`mintedInsert`) is resent with the first attempt's body plus
+ *   `resend: true` and `elapsedMs`, so a commit the failure hid is answered `201 { _id }`
+ *   with nothing written, even after a peer deleted or updated the row,
+ *   instead of adding it again.
  *   Every other non-`GET` (caller-`_id` insert, update, replace, delete) is
  *   sent once for these. An enveloped `NetworkError` is never
  *   retried: the server adapter already retried it. No other enveloped
@@ -260,11 +265,13 @@ const decodeFailure = async (
  *   code, waited out for `error.retryAfter`. The server refuses with it
  *   only before the write's `log/<seq>` create, so nothing committed, and
  *   each client write is one row, so the resend cannot apply anything
- *   twice. The resend carries the same serialized body, so an auto-ID
- *   insert keeps its minted `_id` and `mintedId`: even if the first
- *   attempt had committed, the resend would replay its `201`, never add a
- *   row. A caller-chosen `_id` gets `AlreadyExists` in that case, also
- *   never a second row. `update` is an RFC 7386 merge patch, which is
+ *   twice. The resend carries the same serialized body (plus `resend: true` and `elapsedMs`
+ *   for an auto-ID insert), so an auto-ID insert keeps its minted `_id`
+ *   and `mintedId`: even if an earlier attempt had committed, the resend
+ *   is answered `201` with nothing written, never a second row, or
+ *   `AmbiguousCommit` when the server can no longer read the log back to
+ *   the first attempt. A caller-chosen `_id` gets `AlreadyExists` in that case,
+ *   also never a second row. `update` is an RFC 7386 merge patch, which is
  *   idempotent on the row it lands on; `replace` and `delete` are
  *   idempotent outright.
  *
@@ -278,6 +285,37 @@ export const request = async <T>(ctx: RequestContext, opts: RequestOptions): Pro
     headers.set("content-type", "application/json");
   }
   const body = opts.body === undefined ? undefined : JSON.stringify(opts.body);
+  // Every attempt after the first of a minted insert adds `resend: true`
+  // and `elapsedMs`, the larger of wall and monotonic elapsed time,
+  // rounded up. Wall time includes sleep that pauses the monotonic clock;
+  // monotonic time covers a backward wall-clock correction while awake.
+  // A larger value only makes the server search further back for a
+  // commit of the first attempt that a peer has since
+  // deleted or updated. Snapshot the serialized body so caller mutations
+  // during the first attempt cannot change a resend's document.
+  const mintedBody =
+    opts.mintedInsert === true &&
+    typeof opts.body === "object" &&
+    opts.body !== null &&
+    body !== undefined
+      ? JSON.parse(body)
+      : undefined;
+  let firstSentAt = 0;
+  let firstWallSentAt = 0;
+  const bodyFor = (attempt: number): string | undefined => {
+    if (attempt === 1) {
+      firstSentAt = performance.now();
+      firstWallSentAt = Date.now();
+      return body;
+    }
+    if (mintedBody === undefined) {
+      return body;
+    }
+    const elapsedMs = Math.ceil(
+      Math.max(0, performance.now() - firstSentAt, Date.now() - firstWallSentAt),
+    );
+    return JSON.stringify({ ...mintedBody, resend: true, elapsedMs });
+  };
   const signal =
     opts.signal !== undefined && ctx.signal !== undefined
       ? AbortSignal.any([opts.signal, ctx.signal])
@@ -295,7 +333,7 @@ export const request = async <T>(ctx: RequestContext, opts: RequestOptions): Pro
         new Request(`${ctx.baseUrl}${opts.path}`, {
           method: opts.method,
           headers,
-          body,
+          body: bodyFor(attempt),
           signal,
         }),
       );

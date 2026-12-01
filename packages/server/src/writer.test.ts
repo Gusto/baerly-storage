@@ -15,6 +15,7 @@ import {
   type StoragePutOptions,
   type StoragePutResult,
   TIMESTAMP_BIT_WIDTH,
+  timestamp,
   WRITE_TICK_GC_INTERVAL,
 } from "@baerly/protocol";
 import { beforeEach, describe, expect, test, vi } from "vitest";
@@ -1553,6 +1554,54 @@ describe("Writer — insert guard (first insert wins)", () => {
     });
   });
 
+  describe("resend", () => {
+    const resendInsert = (writer: Writer) =>
+      writer.commit({
+        op: "I",
+        collection: COLL,
+        docId: DOC,
+        body: { title: "mine", _id: DOC },
+        insertGuard: { absentBelowSeq: 0, replayIdentical: true, resend: true },
+      });
+
+    test.each([
+      ["a D", { op: "D" as const, after: undefined }],
+      ["a U to a different body", { op: "U" as const, after: { _id: DOC, title: "edited" } }],
+    ])("%s after the first attempt's I in the window: returns it, no PUT", async (_l, last) => {
+      const storage = new MemoryStorage();
+      await createCurrentJson(storage, CURRENT_KEY, seedCurrent());
+      await seedLogEntry(storage, MANIFEST, 0, {
+        collection: COLL,
+        doc_id: DOC,
+        after: { _id: DOC, title: "mine" },
+      });
+      await seedLogEntry(storage, MANIFEST, 1, { collection: COLL, doc_id: DOC, ...last });
+      const writer = new Writer({ storage, currentJsonKey: CURRENT_KEY });
+      const putSpy = vi.spyOn(storage, "put");
+
+      const result = await resendInsert(writer);
+      expect(result.entry).toMatchObject({ seq: 1, op: last.op });
+      expect(putSpy).not.toHaveBeenCalled();
+      await expect(durableLogSeqs(storage)).resolves.toEqual([0, 1]);
+    });
+
+    test("resend without replayIdentical throws InvalidConfig before I/O", async () => {
+      const storage = new MemoryStorage();
+      const getSpy = vi.spyOn(storage, "get");
+      const writer = new Writer({ storage, currentJsonKey: CURRENT_KEY });
+      await expect(
+        writer.commit({
+          op: "I",
+          collection: COLL,
+          docId: DOC,
+          body: { _id: DOC },
+          insertGuard: { absentBelowSeq: 0, resend: true },
+        }),
+      ).rejects.toMatchObject({ code: "InvalidConfig" });
+      expect(getSpy).not.toHaveBeenCalled();
+    });
+  });
+
   test("an unguarded I over a live I in the window still commits (guard is opt-in)", async () => {
     const storage = new MemoryStorage();
     await createCurrentJson(storage, CURRENT_KEY, seedCurrent());
@@ -1784,4 +1833,108 @@ describe("Writer — admission (commit-time re-check)", () => {
       await expect(durableLogSeqs(storage)).resolves.toEqual([]);
     },
   );
+});
+
+describe("Writer.commit: each slot's entry is stamped when it is minted", () => {
+  const MANIFEST = `app/test/tenant/t/manifests/${COLL}`;
+  const T = Date.parse("2026-06-01T00:00:00.000Z");
+
+  /**
+   * The first log create loses its slot to a peer whose commit stamped
+   * `T + 5 s`; the next create, at the following slot, lands but its
+   * response is lost (a retriable `NetworkError` after the put applied),
+   * so the writer resolves it by readback. The clock reads `T` when the
+   * commit starts and `T + 10 s` once the peer's entry is in place.
+   */
+  class LostRaceThenLostAck extends MemoryStorage {
+    logPuts = 0;
+    override async put(
+      key: string,
+      body: Uint8Array,
+      opts?: StoragePutOptions,
+    ): Promise<StoragePutResult> {
+      if (/\/log\/\d+\.json$/.test(key) && opts?.ifNoneMatch === "*") {
+        this.logPuts++;
+        if (this.logPuts === 1) {
+          await seedLogEntry(this, MANIFEST, 0, {
+            collection: COLL,
+            doc_id: "peer",
+            session: "peerss",
+            commit_ts: new Date(T + 5000).toISOString(),
+          });
+          vi.setSystemTime(T + 10_000);
+        } else if (this.logPuts === 2) {
+          await super.put(key, body, opts);
+          throw new BaerlyError("NetworkError", "response lost after the put applied");
+        }
+      }
+      return super.put(key, body, opts);
+    }
+  }
+
+  test("a lost race re-stamps the next slot's entry, and a lost ack there is still adopted", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(T);
+      const storage = new LostRaceThenLostAck();
+      await createCurrentJson(storage, CURRENT_KEY, seedCurrent());
+      const writer = new Writer({ storage, currentJsonKey: CURRENT_KEY });
+
+      const result = await writer.commit({
+        op: "I",
+        collection: COLL,
+        docId: "mine",
+        body: { _id: "mine" },
+      });
+
+      // Adopted at the new slot: one entry of ours, written once.
+      expect(result.entry).toMatchObject({ seq: 1, doc_id: "mine" });
+      expect(storage.logPuts).toBe(2);
+      await expect(durableLogSeqs(storage)).resolves.toEqual([0, 1]);
+      const stored = decodeJson<LogEntry>((await storage.get(`${LOG_PREFIX}/1.json`))!.body);
+      expect(stored).toEqual(result.entry);
+      // Stamped after the race, not when the commit started: no older than
+      // the entry below it, and the LSN carries the same instant.
+      expect(result.entry.commit_ts).toBe(new Date(T + 10_000).toISOString());
+      expect(Date.parse(result.entry.commit_ts)).toBeGreaterThanOrEqual(T + 5000);
+      expect(result.entry.lsn.startsWith(`${timestamp(T + 10_000)}_`)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  test("a clock that steps back during a race does not stamp the next entry earlier", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(T + 20_000);
+      class PeerThenClockBack extends MemoryStorage {
+        armed = true;
+        override async put(
+          key: string,
+          body: Uint8Array,
+          opts?: StoragePutOptions,
+        ): Promise<StoragePutResult> {
+          if (this.armed && /\/log\/\d+\.json$/.test(key)) {
+            this.armed = false;
+            await seedLogEntry(this, MANIFEST, 0, { collection: COLL, session: "peerss" });
+            vi.setSystemTime(T);
+          }
+          return super.put(key, body, opts);
+        }
+      }
+      const storage = new PeerThenClockBack();
+      await createCurrentJson(storage, CURRENT_KEY, seedCurrent());
+      const writer = new Writer({ storage, currentJsonKey: CURRENT_KEY });
+      const result = await writer.commit({
+        op: "I",
+        collection: COLL,
+        docId: "mine",
+        body: { _id: "mine" },
+      });
+      expect(result.entry).toMatchObject({ seq: 1 });
+      expect(result.entry.commit_ts).toBe(new Date(T + 20_000).toISOString());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

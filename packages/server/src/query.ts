@@ -67,9 +67,12 @@ import {
   assertDocId,
   assertReadDocId,
   insertAlreadyExists,
-  insertReplaysRow,
+  insertIdentity,
+  priorInsertDecision,
   recordInsertReplay,
+  uuidv7MintMillis,
 } from "./doc-id.ts";
+import { findResendPriorEntry } from "./insert-resend.ts";
 import { foldLogEntriesOnto, walkLogRange } from "./log-walk.ts";
 import { probeReadTail } from "./log-tail.ts";
 import {
@@ -758,22 +761,39 @@ const withLiveBefore = (
  * an identical row, so a run-once guard like
  * `insert({ _id: "migration-x", done: true })` has at most one winner.
  *
+ * **Resend recognition.** `opts.resend` (with `mintedId`; the HTTP body's
+ * `resend` and `elapsedMs`, which the SDK sets on every attempt after the
+ * first) marks the call as a resend of an insert whose first attempt may
+ * have committed, sent `elapsedMs` before this one using the client's larger
+ * wall and monotonic elapsed times. Any live row for `_id` is that commit,
+ * whatever its body; with no live row, the log back to the first attempt
+ * (`resendCommitFloorMs`) is searched (`findResendPriorEntry`), and any
+ * `I` / `U` / `D` of `_id` there is that commit too, since deleted or
+ * updated by a peer. Either way the call returns `{ _id }` and writes
+ * nothing. A first attempt never searches, so it costs no storage call.
+ *
  * @throws BaerlyError code="AlreadyExists" — a live row holds `_id`,
  *   committed before or concurrently with this call (and, with
- *   `mintedId`, its body differs). `err._id` is the `_id`. Not retriable.
+ *   `mintedId` and no `resend`, its body differs). `err._id` is the `_id`. Not retriable.
  * @throws BaerlyError code="InvalidConfig" — `doc` holds a value JSON
  *   cannot store as written (see `assertDocumentValues`), the post-image
  *   `{ ...doc, _id }` encodes to more than `MAX_DOCUMENT_BYTES` (see
  *   `assertDocumentSize`), the supplied
  *   `_id` is present and not a string (`null` included), the resolved `_id` fails
- *   {@link assertDocId} (key-segment rule, an unpaired surrogate, or not NFC), or `opts.mintedId`
- *   is set and is not the resolved `_id`. Checked before I/O.
+ *   {@link assertDocId} (key-segment rule, an unpaired surrogate, or not NFC), `opts.mintedId`
+ *   is set and is not the resolved `_id`, or `opts.resend` is set without a
+ *   UUIDv7 `opts.mintedId` or with an `elapsedMs` that is not a
+ *   non-negative safe integer. Checked before I/O.
  * @throws BaerlyError code="WriteConflict" — a rejected storage precondition
  *   `Writer.commit()` does not resolve, or log retention retired part of the
  *   window the insert guard had to read; nothing was committed. Retriable.
  * @throws BaerlyError code="AmbiguousCommit" — a committing create may be
  *   durable, but its outcome could not be resolved. The row may or may not
- *   have been inserted. Not retriable-by-default; see `Writer.commit`.
+ *   have been inserted. Not retriable-by-default; see `Writer.commit`. For a
+ *   resend, also when log retention deleted part of the log back to its
+ *   first attempt, a retained slot there is missing, or the search would
+ *   pass `INSERT_RESEND_LOOKBACK_MAX_READS` GETs or the request ledger's
+ *   room; nothing was written.
  * @throws BaerlyError code="SchemaError" — `doc` nests deeper than
  *   `MAX_DOCUMENT_DEPTH` (see `assertDocumentValues`), checked before I/O;
  *   or from the per-collection `SchemaValidator` threaded via
@@ -787,8 +807,19 @@ export const runInsert = async <T extends DocumentData>(
   ctx: CollectionReadContext,
   doc: Partial<T> & DocumentData,
   /** @internal — set only by the HTTP insert route. */
-  opts?: { readonly mintedId?: string },
+  opts?: {
+    readonly mintedId?: string;
+    /**
+     * A resend, sent `elapsedMs` after the first attempt (larger of client
+     * wall and monotonic elapsed times), arriving at `arrivedAtMs` on
+     * this server's clock (default: when `runInsert` starts; the HTTP
+     * route passes the request's arrival).
+     */
+    readonly resend?: { readonly elapsedMs: number; readonly arrivedAtMs?: number };
+  },
 ): Promise<{ _id: string }> => {
+  // Taken first: a later reading would move the resend floor later.
+  const arrivedAtMs = opts?.resend?.arrivedAtMs ?? Date.now();
   // Auto-id semantics: caller-supplied non-empty `_id` wins; otherwise
   // mint a UUIDv7. The locked contract
   // (`packages/protocol/src/collection-api.ts:120–122`) names UUIDv7 as the
@@ -814,6 +845,20 @@ export const runInsert = async <T extends DocumentData>(
       `insert: mintedId ${JSON.stringify(mintedId)} is not the document _id ${JSON.stringify(_id)}`,
     );
   }
+  const elapsedMs = opts?.resend?.elapsedMs;
+  const resend = opts?.resend !== undefined;
+  if (resend && mintedId === undefined) {
+    throw new BaerlyError("InvalidConfig", "insert: resend is valid only with a mintedId");
+  }
+  if (resend && !(Number.isSafeInteger(elapsedMs) && elapsedMs! >= 0)) {
+    throw new BaerlyError(
+      "InvalidConfig",
+      `insert: resend.elapsedMs must be a non-negative safe integer; got ${String(elapsedMs)}`,
+    );
+  }
+  // Before any I/O: a resend's mintedId must carry a UUIDv7 mint time.
+  const mintedAtMs = resend ? uuidv7MintMillis(_id) : 0;
+  const identity = insertIdentity(mintedId !== undefined, resend);
   // The locked input type `Partial<T> & DocumentData` is an
   // intersection of optional-keyed and required-keyed: at runtime the
   // DocumentData half is authoritative (Partial widens types
@@ -844,11 +889,31 @@ export const runInsert = async <T extends DocumentData>(
   });
   const live = existing.rows[0];
   if (live !== undefined) {
-    if (mintedId !== undefined && insertReplaysRow(body, live.doc)) {
+    if (priorInsertDecision(identity, { op: "I", after: live.doc }, body) === "replay") {
       recordInsertReplay(ctx.collectionName);
       return { _id };
     }
     throw insertAlreadyExists(ctx.collectionName, _id);
+  }
+  // A resend with no live row: its first attempt may still have committed
+  // and been deleted or rewritten by a peer since, so search the log back
+  // to the `_id`'s mint. A first attempt skips this, so it costs nothing.
+  if (resend && existing.folded !== undefined) {
+    const prior = await findResendPriorEntry({
+      storage: ctx.storage,
+      collectionPrefix: ctx.collectionPrefix,
+      collection: ctx.collectionName,
+      docId: _id,
+      head: existing.folded.head,
+      tail: existing.folded.tail,
+      mintedAtMs,
+      elapsedMs: elapsedMs!,
+      arrivedAtMs,
+    });
+    if (prior !== undefined && priorInsertDecision(identity, prior, body) === "replay") {
+      recordInsertReplay(ctx.collectionName);
+      return { _id };
+    }
   }
   const admission = await admitWrites(ctx, existing, [
     { planned: { op: "I", docId: _id, after: body } },
@@ -864,7 +929,11 @@ export const runInsert = async <T extends DocumentData>(
     collection: ctx.collectionName,
     docId: _id,
     body,
-    insertGuard: { absentBelowSeq: existing.tail, replayIdentical: mintedId !== undefined },
+    insertGuard: {
+      absentBelowSeq: existing.tail,
+      replayIdentical: mintedId !== undefined,
+      ...(resend && { resend: true }),
+    },
     admission: admission.next(),
     ...(admission.forceMaintenance && { forceMaintenance: true }),
   });

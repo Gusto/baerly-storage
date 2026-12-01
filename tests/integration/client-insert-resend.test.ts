@@ -2,7 +2,7 @@ import { createBaerlyClient } from "@baerly/client";
 import { MAX_DOCUMENT_DEPTH, MemoryStorage, uuidv7 } from "@baerly/protocol";
 import { Db } from "@baerly/server";
 import { createRouter } from "@baerly/server/http";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 
 test("a resent auto-ID insert replays as the original success and leaves one row", async () => {
   const db = Db.create({ storage: new MemoryStorage(), app: "client-resend", tenant: "test" });
@@ -101,6 +101,79 @@ test("a minted resend compares the current body after updates", async () => {
   expect(replay.status).toBe(201);
   await expect(replay.json()).resolves.toEqual({ _id });
   await expect(db.collection("notes").get(_id)).resolves.toEqual(doc);
+});
+
+test("the SDK's own resend after a lost response and a peer delete writes nothing", async () => {
+  const db = Db.create({ storage: new MemoryStorage(), app: "client-resend", tenant: "sdk" });
+  const router = createRouter({ db });
+  const sent: unknown[] = [];
+  const client = createBaerlyClient({
+    baseUrl: "http://localhost",
+    // The first attempt commits, a peer deletes the row, and the response
+    // is lost as an envelope-less 502, so the SDK resends the insert.
+    fetch: async (request) => {
+      sent.push(await request.clone().json());
+      const res = await router.fetch(request);
+      if (sent.length === 1) {
+        const { _id } = (await res.json()) as { _id: string };
+        await db.collection("notes").delete(_id);
+        return new Response("bad gateway", { status: 502 });
+      }
+      return res;
+    },
+  });
+
+  const { _id } = await client.collection("notes").insert({ title: "once" });
+
+  expect(sent).toEqual([
+    { doc: { title: "once", _id }, mintedId: _id },
+    {
+      doc: { title: "once", _id },
+      mintedId: _id,
+      resend: true,
+      elapsedMs: (sent[1] as { elapsedMs?: unknown }).elapsedMs,
+    },
+  ]);
+  await expect(db.collection("notes").get(_id)).resolves.toBeUndefined();
+});
+
+test("a fast client clock and sleep do not let the SDK resend resurrect a deleted row", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  const monotonic = vi.spyOn(performance, "now").mockReturnValue(100);
+  const start = Date.parse("2026-06-01T00:00:00.000Z");
+  try {
+    // The client clock stays 60 s ahead; its monotonic clock pauses during sleep.
+    vi.setSystemTime(start + 60_000);
+    const db = Db.create({ storage: new MemoryStorage(), app: "client-resend", tenant: "sleep" });
+    const router = createRouter({ db });
+    const sent: Array<{ elapsedMs?: number }> = [];
+    const client = createBaerlyClient({
+      baseUrl: "http://localhost",
+      fetch: async (request) => {
+        sent.push(await request.clone().json());
+        vi.setSystemTime(start + (sent.length === 1 ? 0 : 31_000));
+        const res = await router.fetch(request);
+        if (sent.length === 1) {
+          const { _id } = (await res.json()) as { _id: string };
+          vi.setSystemTime(start + 1000);
+          await db.collection("notes").delete(_id);
+          vi.setSystemTime(start + 2000);
+          await db.collection("notes").insert({ _id: "other" });
+          vi.setSystemTime(start + 91_000);
+          return new Response("bad gateway", { status: 502 });
+        }
+        return res;
+      },
+    });
+    const result = client.collection("notes").insert({ title: "once" });
+    await vi.runAllTimersAsync();
+    const { _id } = await result;
+    await expect(db.collection("notes").get(_id)).resolves.toBeUndefined();
+    expect(sent[1]?.elapsedMs).toBeGreaterThanOrEqual(31_000);
+  } finally {
+    monotonic.mockRestore();
+    vi.useRealTimers();
+  }
 });
 
 test("calling insert again mints a new auto-ID", async () => {

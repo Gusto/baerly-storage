@@ -161,6 +161,15 @@ const mintedInsert = async (
     runInsert(collectionReadContext(db, COLL), body, { mintedId: body._id }),
   );
 
+/** A resend of an SDK-minted insert: `mintedId` plus `resend`. */
+const resentInsert = async (db: Db, body: DocumentData & { _id: string }) =>
+  await runWithContext(MAINTENANCE_OFF, () =>
+    runInsert(collectionReadContext(db, COLL), body, {
+      mintedId: body._id,
+      resend: { elapsedMs: 0 },
+    }),
+  );
+
 /** A fresh maintenance-off context, so a test can read its own counters. */
 const countingContext = (): ObservabilityContext =>
   createObservabilityContext({ maintenance: { disabled: true } });
@@ -389,6 +398,34 @@ describe("insert: the first I for an _id wins", () => {
     });
     await expect(insert(b, { _id: "ghost" })).resolves.toEqual({ _id: "ghost" });
     await expect(opsFor(inner)).resolves.toEqual(["I"]);
+  });
+
+  test("(ii) a resend whose first attempt lands and is deleted after its check read writes nothing", async () => {
+    const { inner, a, aGate, b } = await setup();
+    const held = aGate.hold(nthCurrentJsonGet(2));
+    const id = uuidv7();
+    const body = { _id: id, title: "t" };
+
+    // A's check read and lookback see no entry for the id; the first
+    // attempt's I and a peer's D then land before A's writer reads its window.
+    const pending = resentInsert(a, body);
+    await held.reached;
+    await mintedInsert(b, body);
+    await runWithContext(MAINTENANCE_OFF, () => b.collection(COLL).delete(id));
+    held.release();
+
+    await expect(pending).resolves.toEqual({ _id: id });
+    await expect(opsFor(inner, id)).resolves.toEqual(["I", "D"]);
+    await expect(rowOf(inner, id)).resolves.toBeUndefined();
+  });
+
+  test("a minted first attempt after a delete of the _id lands", async () => {
+    const { inner, a, b } = await setup();
+    const id = uuidv7();
+    await mintedInsert(b, { _id: id, by: "B" });
+    await runWithContext(MAINTENANCE_OFF, () => b.collection(COLL).delete(id));
+    await expect(mintedInsert(a, { _id: id, by: "A" })).resolves.toEqual({ _id: id });
+    await expect(opsFor(inner, id)).resolves.toEqual(["I", "D", "I"]);
   });
 
   test("an insert after a delete of the _id lands", async () => {

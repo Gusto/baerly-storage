@@ -1,8 +1,8 @@
 import { test as fcTest } from "@fast-check/vitest";
 import { describe, expect, test } from "vitest";
-import { BaerlyError } from "@baerly/protocol";
+import { BaerlyError, uuidv7 } from "@baerly/protocol";
 import { validDocIdArb } from "../../../tests/fixtures/scalar-doc-id-arbitraries.ts";
-import { assertDocId, assertStoredDocId } from "./doc-id.ts";
+import { assertDocId, assertStoredDocId, priorInsertDecision, uuidv7MintMillis } from "./doc-id.ts";
 import { MAX_SEGMENT_BYTES } from "./path-segment.ts";
 
 describe("assertDocId", () => {
@@ -89,4 +89,40 @@ describe("assertStoredDocId", () => {
       );
     },
   );
+});
+
+describe("uuidv7MintMillis", () => {
+  test("reads back the mint time uuidv7 wrote", () => {
+    const before = Date.now();
+    const id = uuidv7();
+    const ms = uuidv7MintMillis(id);
+    expect(ms).toBeGreaterThanOrEqual(before);
+    expect(ms).toBeLessThanOrEqual(Date.now());
+  });
+
+  test.each(["migration-x", "1b4e28ba-2fa1-41d2-883f-0016d3cca427"])(
+    "%s is not a UUIDv7: InvalidConfig",
+    (id) => {
+      expect(() => uuidv7MintMillis(id)).toThrow(
+        expect.objectContaining({ code: "InvalidConfig" }),
+      );
+    },
+  );
+});
+
+describe("priorInsertDecision", () => {
+  const body = { _id: "x", title: "t" };
+  test.each([
+    ["caller", "I", body, "exists"],
+    ["caller", "U", body, "exists"],
+    ["caller", "D", undefined, "absent"],
+    ["minted", "I", { title: "t", _id: "x" }, "replay"],
+    ["minted", "U", { _id: "x", title: "other" }, "exists"],
+    ["minted", "D", undefined, "absent"],
+    ["resend", "I", { _id: "x", title: "other" }, "replay"],
+    ["resend", "U", { _id: "x", title: "other" }, "replay"],
+    ["resend", "D", undefined, "replay"],
+  ] as const)("%s over %s %j: %s", (identity, op, after, want) => {
+    expect(priorInsertDecision(identity, { op, ...(after && { after }) }, body)).toBe(want);
+  });
 });

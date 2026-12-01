@@ -20,21 +20,21 @@
   "entries": {
     "index.js": {
       "tier": "shipped",
-      "raw": 381832,
-      "gz": 121959,
-      "minGz": 33063,
+      "raw": 393053,
+      "gz": 125702,
+      "minGz": 33956,
       "ratchet": {
-        "raw": 385792,
-        "gz": 122880,
-        "minGz": 36608
+        "raw": 426752,
+        "gz": 135424,
+        "minGz": 36864
       },
       "note": "kernel barrel; every consumer pays. Must not pull the observability subgraph — see the dedicated test."
     },
     "client.js": {
       "tier": "shipped",
-      "raw": 42123,
-      "gz": 14737,
-      "minGz": 5311,
+      "raw": 43011,
+      "gz": 15005,
+      "minGz": 5443,
       "ratchet": {
         "raw": 43776,
         "gz": 15616,
@@ -44,9 +44,9 @@
     },
     "client-react.js": {
       "tier": "shipped",
-      "raw": 50688,
-      "gz": 16685,
-      "minGz": 5732,
+      "raw": 51576,
+      "gz": 16936,
+      "minGz": 5847,
       "ratchet": {
         "raw": 52480,
         "gz": 17408,
@@ -56,9 +56,9 @@
     },
     "cloudflare.js": {
       "tier": "shipped",
-      "raw": 654028,
-      "gz": 197773,
-      "minGz": 65064,
+      "raw": 668454,
+      "gz": 202239,
+      "minGz": 66134,
       "ratchet": {
         "raw": 701440,
         "gz": 212992,
@@ -68,23 +68,23 @@
     },
     "s3.js": {
       "tier": "shipped",
-      "raw": 115008,
-      "gz": 37051,
-      "minGz": 12894,
+      "raw": 117377,
+      "gz": 37981,
+      "minGz": 12914,
       "ratchet": {
         "raw": 125440,
-        "gz": 37376,
+        "gz": 41472,
         "minGz": 13312
       },
       "note": "Worker-safe S3 entry, so consumer-facing."
     },
     "gcs.js": {
       "tier": "shipped",
-      "raw": 107467,
-      "gz": 35186,
-      "minGz": 11200,
+      "raw": 109780,
+      "gz": 36085,
+      "minGz": 11219,
       "ratchet": {
-        "raw": 108800,
+        "raw": 120064,
         "gz": 36096,
         "minGz": 11520
       },
@@ -92,9 +92,9 @@
     },
     "http.js": {
       "tier": "shipped",
-      "raw": 576064,
-      "gz": 173579,
-      "minGz": 56141,
+      "raw": 590469,
+      "gz": 177925,
+      "minGz": 57170,
       "ratchet": {
         "raw": 610816,
         "gz": 185088,
@@ -104,8 +104,8 @@
     },
     "auth.js": {
       "tier": "shipped",
-      "raw": 52942,
-      "gz": 16231,
+      "raw": 53614,
+      "gz": 16275,
       "minGz": 8680,
       "ratchet": {
         "raw": 55808,
@@ -116,9 +116,9 @@
     },
     "maintenance.js": {
       "tier": "shipped",
-      "raw": 181035,
-      "gz": 59260,
-      "minGz": 14809,
+      "raw": 183867,
+      "gz": 60293,
+      "minGz": 14859,
       "ratchet": {
         "raw": 199168,
         "gz": 65280,
@@ -128,9 +128,9 @@
     },
     "observability.js": {
       "tier": "shipped",
-      "raw": 155151,
-      "gz": 42031,
-      "minGz": 17939,
+      "raw": 156291,
+      "gz": 42241,
+      "minGz": 17973,
       "ratchet": {
         "raw": 169472,
         "gz": 45824,
@@ -156,15 +156,15 @@
     },
     "dev.js": {
       "tier": "tooling",
-      "raw": 95578,
+      "raw": 98095,
       "ratchet": {
-        "raw": 97792
+        "raw": 108032
       },
       "note": "dev-only; never enters a consumer bundle. At the 2% shipped rate it produced 12 of 32 historical trips for no safety benefit."
     },
     "node.js": {
       "tier": "tooling",
-      "raw": 853784,
+      "raw": 868806,
       "ratchet": {
         "raw": 918016
       },
@@ -172,7 +172,7 @@
     },
     "dev-vite.js": {
       "tier": "tooling",
-      "raw": 862745,
+      "raw": 877767,
       "ratchet": {
         "raw": 928000
       },

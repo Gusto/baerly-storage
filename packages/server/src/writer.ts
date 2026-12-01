@@ -85,7 +85,8 @@ import {
   assertDocId,
   assertStoredDocId,
   insertAlreadyExists,
-  insertReplaysRow,
+  insertIdentity,
+  priorInsertDecision,
   recordInsertReplay,
 } from "./doc-id.ts";
 import { assertKeyWithinLimit } from "./key-limit.ts";
@@ -255,7 +256,10 @@ export interface CommitVerdict {
  * With `replayIdentical`, a live last entry whose `after` equals the
  * insert's body is not a collision but this insert's own earlier success
  * (an SDK resending an auto-ID insert): the commit returns that entry and
- * writes nothing.
+ * writes nothing. With `resend` as well, any entry for the doc in the
+ * window, a `D` or a `U` included, is taken as that earlier success.
+ * The decision is `priorInsertDecision` (`./doc-id.ts`), the rule the
+ * caller's check read applies too.
  *
  * Precondition: `absentBelowSeq` is a tail observed on this
  * collection's log by a read-path probe (the first empty slot it found).
@@ -274,6 +278,13 @@ export interface InsertGuard {
    * keeps strict `AlreadyExists`. Default `false`.
    */
   readonly replayIdentical?: boolean;
+  /**
+   * The insert is an SDK resend (`runInsert`'s `resend`): any entry for
+   * the doc in the window proves the first attempt committed, so the
+   * commit returns the newest one and writes nothing. Valid only with
+   * `replayIdentical`. Default `false`.
+   */
+  readonly resend?: boolean;
 }
 
 /** Return shape of {@link Writer.commit}. */
@@ -281,9 +292,10 @@ export interface CommitResult {
   /**
    * The committed `LogEntry`. Caller can ack on `entry.lsn`. For a
    * guarded insert that replayed ({@link InsertGuard.replayIdentical}),
-   * it is instead the stored live `I` / `U` in the guarded window whose
-   * `after` the body matched, written by an earlier commit, and this call
-   * wrote nothing.
+   * it is instead the stored entry in the guarded window that decided the
+   * replay (a live `I` / `U` whose `after` the body matched, or, for a
+   * {@link InsertGuard.resend}, the newest entry for the doc, a `D`
+   * included), written by an earlier commit, and this call wrote nothing.
    */
   readonly entry: LogEntry;
 
@@ -428,7 +440,7 @@ export class Writer {
    * @throws BaerlyError code="AlreadyExists" when `insertGuard` is set and
    *   the log window `[absentBelowSeq, seq)` holds a live `I` / `U` for
    *   this doc (unless `replayIdentical` is set and its `after` equals the
-   *   body, which returns that entry instead). Nothing was committed;
+   *   body, or `resend` is set, which returns that entry instead). Nothing was committed;
    *   `err._id` is `input.docId`.
    * @throws BaerlyError code="WriteConflict" when `insertGuard` or
    *   `admission` is set and part of its window was folded and retired (or
@@ -664,27 +676,36 @@ export class Writer {
     }
     let seq = preCommitTail;
 
-    // All entries share `session` (one session per logical commit) and
-    // a single commit instant: `lsn`'s timestamp and `commit_ts` are
-    // derived from ONE clock read so they can't drift apart under skew
-    // (a reader validates `commit_ts` against `LAG_WINDOW_MILLIS`, and
-    // two independent reads could straddle that band). The LSN's
+    // All entries share `session` (one session per logical commit). Each
+    // entry is stamped when it is minted for a slot: `lsn`'s timestamp and
+    // `commit_ts` come from ONE clock read so they can't drift apart under
+    // skew (a reader validates `commit_ts` against `LAG_WINDOW_MILLIS`, and
+    // two independent reads could straddle that band). An entry is minted
+    // only after the probe found every slot below its seq occupied, so its
+    // stamp is no earlier than any of those creates (clock spread aside):
+    // a re-mint after a lost race takes a fresh stamp rather than carry
+    // one from before the race, however long the race took. Stamps never
+    // go backwards within one commit. All sends and the readback for ONE
+    // slot use that slot's entry unchanged, so adoption compares the
+    // occupant with exactly the bytes this writer put there. The LSN's
     // `countKey(seq)` suffix MUST track the probed seq — it's compared on
     // adoption, so a stale suffix would misfire the disambiguation.
-    const commitNowMs = Date.now();
-    const commitTs = new Date(commitNowMs).toISOString();
-    const lsnTimestamp = timestamp(commitNowMs);
-    const mintEntry = (atSeq: number): LogEntry => ({
-      lsn: `${lsnTimestamp}_${session}_${countKey(atSeq)}`,
-      commit_ts: commitTs,
-      op: input.op,
-      collection: input.collection,
-      doc_id: input.docId,
-      session,
-      seq: atSeq,
-      ...(input.op !== "D" && body !== undefined ? { after: body } : {}),
-      ...(input.origin !== undefined ? { origin: input.origin } : {}),
-    });
+    let lastStampMs = 0;
+    const mintEntry = (atSeq: number): LogEntry => {
+      const stampMs = Math.max(Date.now(), lastStampMs);
+      lastStampMs = stampMs;
+      return {
+        lsn: `${timestamp(stampMs)}_${session}_${countKey(atSeq)}`,
+        commit_ts: new Date(stampMs).toISOString(),
+        op: input.op,
+        collection: input.collection,
+        doc_id: input.docId,
+        session,
+        seq: atSeq,
+        ...(input.op !== "D" && body !== undefined ? { after: body } : {}),
+        ...(input.origin !== undefined ? { origin: input.origin } : {}),
+      };
+    };
     let entry = mintEntry(seq);
 
     // ── Step 4. Create the commit: PUT log/<seq> via If-None-Match. ─
@@ -1347,6 +1368,13 @@ const assertInsertGuardShape = (input: CommitInput): void => {
       `Writer: insertGuard.replayIdentical must be a boolean; got ${typeof replay}`,
     );
   }
+  const resend = input.insertGuard?.resend;
+  if (resend !== undefined && (typeof resend !== "boolean" || (resend && replay !== true))) {
+    throw new BaerlyError(
+      "InvalidConfig",
+      "Writer: insertGuard.resend must be a boolean, and true only with replayIdentical",
+    );
+  }
 };
 
 /**
@@ -1376,11 +1404,11 @@ const assertAdmissionShape = (input: CommitInput): void => {
 /**
  * Window decision for a guarded insert. `window` holds the log entries
  * in `[absentBelowSeq, seq)` in seq order, unfiltered. The LAST entry for
- * this `(collection, doc_id)` decides: a `D`, or no entry, means the row
- * is absent and the insert may commit (`undefined`). An `I` or `U` means a
- * row is live: with `replayIdentical` set and that entry's `after` equal
- * to the body, the insert is a replay of its own earlier success and the
- * entry is returned; otherwise the insert throws `AlreadyExists`.
+ * this `(collection, doc_id)` decides, by `priorInsertDecision`: no
+ * entry, or `"absent"` (a `D`, unless the insert is a resend), lets the
+ * insert commit (`undefined`). `"replay"` (a live `I` / `U` equal to an
+ * SDK-minted body, or any entry for a resend) is the insert's own earlier
+ * success, and the entry is returned. `"exists"` throws `AlreadyExists`.
  *
  * @throws BaerlyError code="AlreadyExists"
  */
@@ -1393,14 +1421,13 @@ const decideInsertTarget = (
     if (!isOwnCollection(e.collection, input.collection) || e.doc_id !== input.docId) {
       continue;
     }
-    if (e.op === "D") {
+    const guard = input.insertGuard;
+    const identity = insertIdentity(guard?.replayIdentical === true, guard?.resend === true);
+    const decision = priorInsertDecision(identity, e, input.body ?? {});
+    if (decision === "absent") {
       return undefined;
     }
-    if (
-      input.insertGuard?.replayIdentical === true &&
-      input.body !== undefined &&
-      insertReplaysRow(input.body, e.after)
-    ) {
+    if (decision === "replay") {
       return e;
     }
     throw insertAlreadyExists(input.collection, input.docId);

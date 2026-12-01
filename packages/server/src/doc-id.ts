@@ -1,4 +1,10 @@
-import { BaerlyError, CODE_RESOLUTIONS, type DocumentData, jsonValueEqual } from "@baerly/protocol";
+import {
+  BaerlyError,
+  CODE_RESOLUTIONS,
+  type DocumentData,
+  isUuidV7,
+  jsonValueEqual,
+} from "@baerly/protocol";
 import { markCallerFacing } from "./caller-facing-error.ts";
 import { getCurrentContext } from "./observability/context.ts";
 import { assertNfcSegment, assertPathSegment, assertWellFormedSegment } from "./path-segment.ts";
@@ -114,11 +120,75 @@ export const insertAlreadyExists = (collection: string, docId: string): BaerlyEr
  * stored row carries no other server-stamped field (log metadata lives on
  * the `LogEntry`, not in `after`).
  *
- * Shared by `runInsert`'s check read and the writer's insert guard, so an
- * SDK-minted insert replays on the same rule whichever side found the row.
+ * The `"minted"` arm of {@link priorInsertDecision}.
  */
-export const insertReplaysRow = (body: DocumentData, stored: DocumentData | undefined): boolean =>
+const insertReplaysRow = (body: DocumentData, stored: DocumentData | undefined): boolean =>
   stored !== undefined && jsonValueEqual(JSON.parse(JSON.stringify(body)), stored);
+
+/**
+ * Who chose an insert's `_id`, which decides how the insert treats an
+ * earlier entry for it:
+ *
+ * - `"caller"`: the caller chose it (`Collection.insert`, or an HTTP body
+ *   without `mintedId`). A live row is `AlreadyExists`.
+ * - `"minted"`: an SDK minted it (`mintedId`) and this is its first
+ *   attempt. A live row equal to the body replays; any other is
+ *   `AlreadyExists`.
+ * - `"resend"`: an SDK minted it and is resending the insert
+ *   (`mintedId` plus `resend`). Any entry for the `_id` since its first attempt is
+ *   the first attempt's commit, or a peer's later write over it.
+ */
+export type InsertIdentity = "caller" | "minted" | "resend";
+
+/** The {@link InsertIdentity} of an insert from its two flags. */
+export const insertIdentity = (minted: boolean, resend: boolean): InsertIdentity => {
+  if (resend) {
+    return "resend";
+  }
+  return minted ? "minted" : "caller";
+};
+
+/**
+ * The decision an insert takes on the newest entry for its `_id`: commit
+ * (`"absent"`), answer `{ _id }` and write nothing (`"replay"`), or throw
+ * `AlreadyExists` (`"exists"`).
+ *
+ * The one rule the check read (a live row is an `I`), the resend
+ * lookback (`./insert-resend.ts`) and the writer's insert guard
+ * (`./writer.ts`) all apply, so whichever of them sees the entry, the
+ * insert decides the same way. A resend replays on any entry: a `D` or a
+ * `U` after its first attempt's `I` proves that `I` committed, so
+ * committing again would re-insert a row a peer deleted or overwrite a
+ * peer's update.
+ */
+export const priorInsertDecision = (
+  identity: InsertIdentity,
+  prior: { readonly op: "I" | "U" | "D"; readonly after?: DocumentData },
+  body: DocumentData,
+): "absent" | "replay" | "exists" => {
+  if (identity === "resend") {
+    return "replay";
+  }
+  if (prior.op === "D") {
+    return "absent";
+  }
+  return identity === "minted" && insertReplaysRow(body, prior.after) ? "replay" : "exists";
+};
+
+/**
+ * The Unix-millisecond mint time a canonical UUIDv7 carries in its first
+ * 48 bits (RFC 9562 §5.7), as `uuidv7` in `@baerly/protocol` writes it.
+ * The clock is the minting client's.
+ *
+ * @throws BaerlyError code="InvalidConfig" — `id` is not a canonical
+ *   UUIDv7 (`isUuidV7`).
+ */
+export const uuidv7MintMillis = (id: string): number => {
+  if (!isUuidV7(id)) {
+    throw new BaerlyError("InvalidConfig", `${JSON.stringify(id)} is not a canonical UUIDv7`);
+  }
+  return Number.parseInt(id.slice(0, 8) + id.slice(9, 13), 16);
+};
 
 /**
  * Count an SDK-minted insert answered as a replay of its stored row on

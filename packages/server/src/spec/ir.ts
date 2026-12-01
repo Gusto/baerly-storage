@@ -261,7 +261,7 @@ const HTTP_ROUTES: SpecIR["httpRoutes"] = [
     method: "POST",
     path: "/v1/c/:collection",
     auth: "verified",
-    summary: "Insert a document (body { doc, mintedId? }).",
+    summary: "Insert a document (body { doc, mintedId?, resend?, elapsedMs? }).",
   },
   {
     method: "PATCH",
