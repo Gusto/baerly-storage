@@ -103,6 +103,40 @@ test("a minted resend compares the current body after updates", async () => {
   await expect(db.collection("notes").get(_id)).resolves.toEqual(doc);
 });
 
+test("the SDK's own resend after a lost response and a peer delete writes nothing", async () => {
+  const db = Db.create({ storage: new MemoryStorage(), app: "client-resend", tenant: "sdk" });
+  const router = createRouter({ db });
+  const sent: unknown[] = [];
+  const client = createBaerlyClient({
+    baseUrl: "http://localhost",
+    // The first attempt commits, a peer deletes the row, and the response
+    // is lost as an envelope-less 502, so the SDK resends the insert.
+    fetch: async (request) => {
+      sent.push(await request.clone().json());
+      const res = await router.fetch(request);
+      if (sent.length === 1) {
+        const { _id } = (await res.json()) as { _id: string };
+        await db.collection("notes").delete(_id);
+        return new Response("bad gateway", { status: 502 });
+      }
+      return res;
+    },
+  });
+
+  const { _id } = await client.collection("notes").insert({ title: "once" });
+
+  expect(sent).toEqual([
+    { doc: { title: "once", _id }, mintedId: _id },
+    {
+      doc: { title: "once", _id },
+      mintedId: _id,
+      resend: true,
+      elapsedMs: (sent[1] as { elapsedMs?: unknown }).elapsedMs,
+    },
+  ]);
+  await expect(db.collection("notes").get(_id)).resolves.toBeUndefined();
+});
+
 test("calling insert again mints a new auto-ID", async () => {
   const db = Db.create({ storage: new MemoryStorage(), app: "client-resend", tenant: "new-call" });
   const router = createRouter({ db });

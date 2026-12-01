@@ -261,19 +261,41 @@ describe("request minted-insert transport retry", () => {
     });
 
   test.each([502, 503, 504, 408, 429])(
-    "an envelope-less %i is resent with the same body bytes",
+    "an envelope-less %i is resent with the first body plus resend and elapsedMs",
     async (status) => {
       const { ctx, calls } = scripted([bare(status), created()]);
       await expect(settle(insertMinted(ctx))).resolves.toEqual({ _id: "m" });
       expect(calls).toHaveLength(2);
-      await expect(calls[1]!.text()).resolves.toBe(await calls[0]!.text());
+      await expect(calls[0]!.text()).resolves.toBe(JSON.stringify(minted));
+      const second = (await calls[1]!.json()) as Record<string, unknown>;
+      expect(second).toEqual({ ...minted, resend: true, elapsedMs: second["elapsedMs"] });
+      expect(Number.isSafeInteger(second["elapsedMs"])).toBe(true);
     },
   );
 
-  test("a thrown fetch is resent", async () => {
+  test("a thrown fetch is resent, marked as a resend", async () => {
     const { ctx, calls } = scripted([new TypeError("fetch failed"), created()]);
     await expect(settle(insertMinted(ctx))).resolves.toEqual({ _id: "m" });
     expect(calls).toHaveLength(2);
+    await expect(calls[0]!.json()).resolves.not.toHaveProperty("resend");
+    await expect(calls[1]!.json()).resolves.toMatchObject({ resend: true });
+  });
+
+  test("every attempt after the first carries resend and the monotonic time since the first send", async () => {
+    // performance.now() at the first send, then at each resend.
+    const clock = [100, 1350.2, 4000];
+    const now = vi.spyOn(performance, "now").mockImplementation(() => clock.shift() ?? 4000);
+    const { ctx, calls } = scripted([bare(502)]);
+    await settle(insertMinted(ctx)).catch(() => undefined);
+    now.mockRestore();
+    const bodies = await Promise.all(calls.map((c) => c.json()));
+    expect(REQUEST_RETRY_MAX_ATTEMPTS).toBe(3);
+    // Rounded up: a larger elapsedMs only makes the server search further back.
+    expect(bodies).toEqual([
+      minted,
+      { ...minted, resend: true, elapsedMs: 1251 },
+      { ...minted, resend: true, elapsedMs: 3900 },
+    ]);
   });
 
   test("the cap is REQUEST_RETRY_MAX_ATTEMPTS, then the failure surfaces", async () => {

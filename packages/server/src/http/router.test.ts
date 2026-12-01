@@ -637,6 +637,76 @@ describe("POST mintedId: SDK-minted insert replay", () => {
     await expectBodyShape400(await post(buildApp(), { doc: { _id: "x", t: 1 }, mintedId: bad }));
   });
 
+  test("a resend after a peer delete is 201 and writes nothing", async () => {
+    const app = buildApp();
+    const id = uuidv7();
+    const doc = { _id: id, title: "t" };
+    await expect(post(app, { doc, mintedId: id })).resolves.toHaveProperty("status", 201);
+    await expect(app.request(`/v1/c/notes/${id}`, { method: "DELETE" })).resolves.toHaveProperty(
+      "status",
+      204,
+    );
+    const again = await post(app, { doc, mintedId: id, resend: true, elapsedMs: 10 });
+    expect(again.status).toBe(201);
+    await expect(again.json()).resolves.toEqual({ _id: id });
+    await expect(app.request(`/v1/c/notes/${id}`)).resolves.toHaveProperty("status", 404);
+  });
+
+  test("a resend after a peer update to a different body is 201 and keeps the update", async () => {
+    const app = buildApp();
+    const id = uuidv7();
+    const doc = { _id: id, title: "t" };
+    await expect(post(app, { doc, mintedId: id })).resolves.toHaveProperty("status", 201);
+    const patched = await app.request(`/v1/c/notes/${id}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ patch: { title: "edited" } }),
+    });
+    expect(patched.status).toBe(200);
+    await expect(
+      post(app, { doc, mintedId: id, resend: true, elapsedMs: 10 }),
+    ).resolves.toHaveProperty("status", 201);
+    const read = await app.request(`/v1/c/notes/${id}`);
+    await expect(read.json()).resolves.toMatchObject({ data: { _id: id, title: "edited" } });
+  });
+
+  test("resend without a mintedId is 400", async () => {
+    await expectBodyShape400(
+      await post(buildApp(), { doc: { _id: uuidv7() }, resend: true, elapsedMs: 0 }),
+    );
+  });
+
+  test.each([false, "true", 1, null])("a resend that is not true (%j) is 400", async (bad) => {
+    const id = uuidv7();
+    await expectBodyShape400(
+      await post(buildApp(), { doc: { _id: id }, mintedId: id, resend: bad, elapsedMs: 0 }),
+    );
+  });
+
+  test("resend without elapsedMs is 400", async () => {
+    const id = uuidv7();
+    await expectBodyShape400(
+      await post(buildApp(), { doc: { _id: id }, mintedId: id, resend: true }),
+    );
+  });
+
+  test("elapsedMs without resend is 400", async () => {
+    const id = uuidv7();
+    await expectBodyShape400(
+      await post(buildApp(), { doc: { _id: id }, mintedId: id, elapsedMs: 5 }),
+    );
+  });
+
+  test.each([-1, 1.5, "10", null, Number.MAX_SAFE_INTEGER + 2])(
+    "an elapsedMs that is not a non-negative integer (%j) is 400",
+    async (bad) => {
+      const id = uuidv7();
+      await expectBodyShape400(
+        await post(buildApp(), { doc: { _id: id }, mintedId: id, resend: true, elapsedMs: bad }),
+      );
+    },
+  );
+
   test("a UUIDv4 mintedId is 400", async () => {
     const v4 = "1b4e28ba-2fa1-41d2-883f-0016d3cca427";
     await expectBodyShape400(await post(buildApp(), { doc: { _id: v4 }, mintedId: v4 }));

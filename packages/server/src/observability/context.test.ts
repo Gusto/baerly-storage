@@ -1,5 +1,10 @@
-import { describe, expect, test } from "vitest";
-import { createObservabilityContext, getCurrentContext, runWithContext } from "./context.ts";
+import { describe, expect, test, vi } from "vitest";
+import {
+  createObservabilityContext,
+  getCurrentContext,
+  requestArrivalMs,
+  runWithContext,
+} from "./context.ts";
 import { RequestScopedMetricsRecorder } from "./recorder.ts";
 
 describe("createObservabilityContext", () => {
@@ -125,5 +130,28 @@ describe("runWithContext + getCurrentContext", () => {
     expect(sync).toBe(42);
     const asyncResult = await runWithContext(ctx, async () => "hi");
     expect(asyncResult).toBe("hi");
+  });
+});
+
+describe("requestArrivalMs", () => {
+  test("is the wall-clock time the request's context opened, not the time of the call", () => {
+    const ctx = createObservabilityContext();
+    const now = vi.spyOn(performance, "now").mockReturnValue(ctx.started_at + 30_000);
+    const wall = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    try {
+      expect(runWithContext(ctx, () => requestArrivalMs())).toBe(1_000_000 - 30_000);
+    } finally {
+      now.mockRestore();
+      wall.mockRestore();
+    }
+  });
+
+  test("outside a context is Date.now()", () => {
+    const wall = vi.spyOn(Date, "now").mockReturnValue(42);
+    try {
+      expect(requestArrivalMs()).toBe(42);
+    } finally {
+      wall.mockRestore();
+    }
   });
 });
