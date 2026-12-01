@@ -4,11 +4,12 @@
  * pointer.
  *
  * The hard correctness requirement is **atomic snapshot generation**:
- * a compactor that crashes mid-write must not leave a corrupted body
- * that readers consume as truth. The design: every snapshot's filename
- * embeds the SHA-256 of its body. A crashed mid-PUT leaves a body that
- * doesn't match its own filename hash, and readers reject it as
- * "missing." The atomic moment is the CAS-swap of
+ * readers must never consume a corrupted snapshot body as truth. A
+ * `Storage` put is all-or-nothing, so a compactor that crashes before its
+ * snapshot PUT completes leaves no snapshot object. Every snapshot's
+ * filename embeds the SHA-256 of its body, so a stored body that was
+ * corrupted later (bit rot, a hand edit) no longer matches its filename
+ * hash and readers reject it. The atomic moment is the CAS-swap of
  * `current.json.snapshot`, which is a single conditional PUT.
  *
  * Order of operations: PUT snapshot body → CAS-advance `current.json`.

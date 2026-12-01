@@ -9,9 +9,10 @@
  *   death between two consecutive I/Os.
  * - **Torn object** (`tearAt`): the chosen `put` writes only a prefix of
  *   its body to the wrapped storage (at the requested key, with the
- *   caller's preconditions), then throws the same `AbortError`. This
- *   models a backend without atomic object writes (a crashed local-fs
- *   write, a non-atomic gateway): a truncated object at a valid key.
+ *   caller's preconditions), then throws the same `AbortError`. No
+ *   conforming `Storage` produces this (puts are all-or-nothing); it
+ *   stands in for a corrupted object at a valid key, such as bit rot or
+ *   a non-conforming gateway, which readers must refuse.
  * - **Post-apply** (`armPostApplyAt`): the chosen op is applied to the
  *   wrapped storage with the caller's arguments and preconditions, then a
  *   retryable `BaerlyError("NetworkError")` is thrown in place of the
