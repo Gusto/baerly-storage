@@ -50,6 +50,7 @@ import {
 } from "../contract.ts";
 import { serializeError } from "../observability/canonical.ts";
 import { CATEGORY, getCurrentContext, getLogger } from "../observability/index.ts";
+import { requestArrivalMs } from "../observability/context.ts";
 import { type ReadResult, runAllWithMeta, runByIdWithMeta, runInsert } from "../query.ts";
 import { longPollSince, sinceCursorAt } from "./since.ts";
 
@@ -80,7 +81,7 @@ export interface CreateRouterOptions {
  *  - `GET    /v1/c/:collection/:id` → read one document.
  *  - `GET    /v1/c/:collection?where=<json>&order=<json>&limit=<n>` → list rows
  *    matching a predicate, optionally ordered and capped.
- *  - `POST   /v1/c/:collection` → insert. Body: `{ doc, mintedId? }`. → `201 { _id }`.
+ *  - `POST   /v1/c/:collection` → insert. Body: `{ doc, mintedId?, resend?, elapsedMs? }`. → `201 { _id }`.
  *  - `PATCH  /v1/c/:collection/:id` → merge-patch. Body: `{ patch }`. → `200 { modified }`.
  *  - `PUT    /v1/c/:collection/:id` → whole-doc replace. Body: `{ doc }`. → `200 { modified }`.
  *  - `DELETE /v1/c/:collection/:id` → delete row by id. → `204`.
@@ -173,19 +174,24 @@ export function createRouter(options: CreateRouterOptions): Hono {
     );
   });
 
-  // Insert — POST /v1/c/:collection  Body: { doc, mintedId? }  → 201 { _id }
+  // Insert — POST /v1/c/:collection  Body: { doc, mintedId?, resend?, elapsedMs? }  → 201 { _id }
   // Drives `runInsert` directly (as the reads drive their runners) so the
   // internal `mintedId` replay flag can reach it; `Collection.insert`
   // carries no such option.
   app.post("/v1/c/:collection", async (c) => {
+    // A resend dates its first attempt from here: before the body read.
+    const arrivedAtMs = requestArrivalMs();
     const { collection } = c.req.param();
     const body = await readJsonBody(c, MAX_BODY_BYTES);
     const doc = assertJsonBodyField(body, "doc");
     const mintedId = readMintedId(body, doc);
+    const resend = readResend(body, mintedId);
     const { _id } = await runInsert(
       collectionReadContext(db, collection),
       doc as Partial<DocumentData> & DocumentData,
-      mintedId === undefined ? undefined : { mintedId },
+      mintedId === undefined
+        ? undefined
+        : { mintedId, ...(resend !== undefined && { resend: { ...resend, arrivedAtMs } }) },
     );
     stampCapacityWarning(c);
     return c.json({ _id }, 201);
@@ -371,6 +377,48 @@ const readMintedId = (body: unknown, doc: Record<string, unknown>): string | und
     );
   }
   return raw;
+};
+
+/**
+ * Read the optional `resend` and `elapsedMs` of a `POST /v1/c/:collection`
+ * body. An SDK sets `resend: true` on every attempt after the first of an
+ * insert it minted the `_id` for, with `elapsedMs`: the milliseconds since
+ * it sent the first attempt, on its monotonic clock. The server then
+ * treats any entry for the `_id` since that attempt as its commit (see
+ * `runInsert`). The first attempt omits both. A server that predates the
+ * fields ignores them, as it ignores any body key it does not read.
+ *
+ * Validated before any I/O: the two come together, with a valid
+ * `mintedId`; `resend` must be `true` and `elapsedMs` a non-negative safe
+ * integer. Both absent → `undefined`.
+ *
+ * @throws BaerlyError code="SchemaError" — either field breaks those rules.
+ *
+ * @internal
+ */
+const readResend = (
+  body: unknown,
+  mintedId: string | undefined,
+): { readonly elapsedMs: number } | undefined => {
+  const raw = (body as Record<string, unknown>)["resend"];
+  const elapsedMs = (body as Record<string, unknown>)["elapsedMs"];
+  if (raw === undefined && elapsedMs === undefined) {
+    return undefined;
+  }
+  if (
+    raw !== true ||
+    mintedId === undefined ||
+    typeof elapsedMs !== "number" ||
+    !Number.isSafeInteger(elapsedMs) ||
+    elapsedMs < 0
+  ) {
+    throw new BaerlyError(
+      "SchemaError",
+      "Request body resend must be true and come with a mintedId and a non-negative integer elapsedMs",
+      { resolution: WRITE_BODY_SHAPE_RESOLUTION },
+    );
+  }
+  return { elapsedMs };
 };
 
 /**

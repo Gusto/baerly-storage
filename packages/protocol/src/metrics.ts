@@ -46,7 +46,8 @@
  *     durable commit, so that write's maintenance tick did not run.
  *   - `db.write.insert_replayed_total` — counter, labelled by `collection`.
  *     An SDK-minted insert (`mintedId`) found its identical row already
- *     stored and returned it as the original success, committing nothing.
+ *     stored, or a marked resend (`resend`) found any entry for its `_id`
+ *     since its first attempt, and returned the original success, committing nothing.
  *     A rate tracks clients retransmitting inserts after lost responses.
  *   - `db.write.unsafe_integer_total` — counter, labelled by `collection`
  *     and `verb` (`insert` / `update` / `replace`). A write carried an

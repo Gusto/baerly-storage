@@ -205,6 +205,17 @@ export const runWithContext = <T>(
 /** Returns the currently-active context, or `undefined` outside one. */
 export const getCurrentContext = (): InternalObservabilityContext | undefined => als.getStore();
 
+/**
+ * This server's wall-clock time (`Date.now()` scale) when the current
+ * request arrived: when its observability context opened, which an
+ * adapter does before auth and before the body is read. Outside a
+ * context, `Date.now()`.
+ */
+export const requestArrivalMs = (): number => {
+  const ctx = als.getStore();
+  return ctx === undefined ? Date.now() : Date.now() - (performance.now() - ctx.started_at);
+};
+
 /** The active context's recorder, or the no-op recorder outside one. */
 export const ctxMetrics = (): MetricsRecorder =>
   getCurrentContext()?.recorder ?? noopMetricsRecorder;

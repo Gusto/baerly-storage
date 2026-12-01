@@ -116,6 +116,34 @@ export const QUERY_TOP_K_SAMPLE = 64;
 export const LAG_WINDOW_MILLIS: number = 5000;
 
 /**
+ * Most `log/<seq>` GETs a resent SDK-minted insert may spend looking for
+ * an earlier commit of its `_id` among the folded log entries below
+ * `log_seq_start` (`docs/spec/sync-protocol.md` §"Insert: the first `I`
+ * wins", "Resend recognition"). The check read's own tail entries are
+ * searched first at no cost, so these GETs are spent only on entries a
+ * fold absorbed since the first attempt was sent (less
+ * `INSERT_RESEND_CLOCK_MARGIN_MILLIS`). A lookback that would need more,
+ * or more than the request ledger has room for, refuses with
+ * `AmbiguousCommit` rather than re-insert.
+ *
+ * 64 is a literal sized to the request ledger, not derived: it is about 7%
+ * of the `cf-free` internal limit (`CF_FREE_INTERNAL_REQUEST_LIMIT`, 900),
+ * leaving the check read and the commit hold their room. A resend arrives
+ * within the client's retry waits of its first attempt (at most
+ * `MAINTENANCE_PENDING_CLIENT_MAX_ATTEMPTS` attempts, each wait capped at
+ * 10 s in `packages/client/src/request-retry.ts`), so the search spans
+ * the first attempt's own duration and those waits, plus
+ * `INSERT_RESEND_CLOCK_MARGIN_MILLIS` (10 s): typically 10-20 s. It needs
+ * GETs only for the part of that span a fold has already absorbed, so it
+ * runs out of them only when more than 64 entries committed there: at a
+ * 10-20 s span, a collection sustaining more than about 3-6 writes a
+ * second, and only for a resend that lands soon after a fold.
+ *
+ * @see packages/server/src/insert-resend.ts
+ */
+export const INSERT_RESEND_LOOKBACK_MAX_READS: number = 64;
+
+/**
  * Bit width of the descending base-32 seq segment in every LSN
  * (`<base32-time>_<session>_<seq>`, minted in `Writer.commit`).
  * The output character width is `Math.ceil(COUNT_BIT_WIDTH / 5) = 11`.
@@ -256,6 +284,38 @@ export const STORAGE_RETRY_THROTTLE_BASE_MILLIS: number = 1000;
 export const STORAGE_RETRY_MAX_DELAY_MILLIS: number = 20_000;
 
 /**
+ * Margin, in milliseconds, a resent SDK-minted insert subtracts from the
+ * server-clock time its first attempt was sent before it trusts a log
+ * entry's `commit_ts` to predate that attempt (`findResendPriorEntry`,
+ * `docs/spec/sync-protocol.md` §"Insert: the first `I` wins", "Resend
+ * recognition"). The search stops at the first entry, newest first, whose
+ * `commit_ts` is earlier than the floor.
+ *
+ * The writer stamps each entry when it mints it for a slot, after its
+ * probe found every lower slot occupied, and re-stamps after a lost
+ * create race (`Writer.commit`). So an entry above the first attempt's
+ * `I` was stamped after that `I` landed, by its own server's clock, and
+ * storage retry waits cannot make it look older. What remains is clock
+ * and transit error, each bounded by {@link LAG_WINDOW_MILLIS}, the
+ * protocol's stated tolerance:
+ *
+ * - **Server clock spread.** The peer that stamped the entry and the
+ *   server that dates the first send (its arrival time less `elapsedMs`)
+ *   may disagree.
+ * - **Resend transit.** The arrival time is taken when the resend reached
+ *   the server, so `arrival − elapsedMs` is later than the first send by
+ *   the resend's own transit.
+ *
+ * Both are assumptions about the deployment, not bounds the protocol
+ * enforces. A writer on an older kernel stamps once per commit, before any
+ * lost race, so its entries are not covered. A larger margin only costs
+ * resends reads: it moves the floor earlier, never later.
+ *
+ * @see packages/server/src/insert-resend.ts
+ */
+export const INSERT_RESEND_CLOCK_MARGIN_MILLIS: number = 2 * LAG_WINDOW_MILLIS;
+
+/**
  * Request-ledger limit on the `internal` pool on Workers Free (the
  * `cf-free` maintenance profile): every storage call one invocation may
  * issue, R2 binding calls and `fetch` calls alike. Cloudflare documents
@@ -344,6 +404,23 @@ export const CF_CACHE_API_MAX_CALLS: number = 3;
  * @see packages/server/src/writer.ts (`#withCommitHold`)
  */
 export const COMMIT_RESOLUTION_RESERVE: number = 2 * STORAGE_RETRY_MAX_ATTEMPTS;
+
+/**
+ * Most requests one uncontended guarded commit (`Writer.commit` with an
+ * insert guard) may spend: the `current.json` read and the tail probe's
+ * one GET at the read's tail, each at `STORAGE_RETRY_MAX_ATTEMPTS`, plus
+ * the commit hold of `STORAGE_RETRY_MAX_ATTEMPTS +`
+ * {@link COMMIT_RESOLUTION_RESERVE} (15 in all). A resend's lookback
+ * (`findResendPriorEntry`) leaves this much of the request ledger
+ * unspent, so a resend that finds no earlier commit can still commit
+ * rather than be refused. A contended commit (a peer entry in its window,
+ * or a lost create race) can need more, and is then refused with
+ * `CapacityExceeded` before it writes anything.
+ *
+ * @see packages/server/src/writer.ts (`#withCommitHold`)
+ */
+export const GUARDED_COMMIT_REQUESTS: number =
+  2 * STORAGE_RETRY_MAX_ATTEMPTS + STORAGE_RETRY_MAX_ATTEMPTS + COMMIT_RESOLUTION_RESERVE;
 
 /**
  * Maximum concurrent log-entry GETs issued by a single `walkLogRange`

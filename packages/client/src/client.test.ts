@@ -136,12 +136,18 @@ describe("createBaerlyClient", () => {
       return { bodies, tickets: client.collection("tickets") };
     };
 
-    test("a MaintenancePending resend reuses the minted _id and mintedId", async () => {
+    test("a MaintenancePending resend reuses the minted _id and mintedId, marked as a resend", async () => {
       const { bodies, tickets } = pendingThenCreated();
       const { _id } = await tickets.insert({ title: "a" });
-      expect(bodies).toHaveLength(2);
-      expect(bodies[1]).toEqual(bodies[0]);
-      expect(bodies[1]).toEqual({ doc: { title: "a", _id }, mintedId: _id });
+      expect(bodies).toEqual([
+        { doc: { title: "a", _id }, mintedId: _id },
+        {
+          doc: { title: "a", _id },
+          mintedId: _id,
+          resend: true,
+          elapsedMs: bodies[1]?.["elapsedMs"],
+        },
+      ]);
     });
 
     test("a MaintenancePending resend keeps a caller-supplied _id and adds no mintedId", async () => {
