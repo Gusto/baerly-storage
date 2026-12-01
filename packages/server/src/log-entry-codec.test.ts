@@ -28,6 +28,15 @@ describe("decodeLogObject", () => {
     expect(decodeLogObject(KEY, bytes(entry))).toEqual(entry);
   });
 
+  test.each([
+    ["U+2028 in app", "app/a\u2028b/tenant/t/manifests/tickets"],
+    ["U+2029 in app", "app/a\u2029b/tenant/t/manifests/tickets"],
+    ["U+2028 in tenant", "app/a/tenant/t\u2028u/manifests/tickets"],
+    ["U+2029 in tenant", "app/a/tenant/t\u2029u/manifests/tickets"],
+  ])("accepts a valid key with %s", (_label, prefix) => {
+    expect(decodeLogObject(logObjectKey(prefix, entry.seq), bytes(entry))).toEqual(entry);
+  });
+
   test("accepts a D without a post-image and unknown fields", () => {
     const del = { ...without("after"), op: "D", future_field: [1] };
     expect(decodeLogObject(KEY, bytes(del))).toEqual(del);

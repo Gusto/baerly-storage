@@ -28,7 +28,7 @@ import { BaerlyError, type LogEntry } from "@baerly/protocol";
 const fatalUtf8 = new TextDecoder("utf-8", { fatal: true });
 
 /** `<collection-prefix>/log/<seq>.json`, as `logObjectKey` builds it. */
-const LOG_OBJECT_KEY_RE = /^(?:.*\/)?([^/]+)\/log\/(0|[1-9][0-9]*)\.json$/;
+const LOG_OBJECT_KEY_RE = /^(?:.*\/)?([^/]+)\/log\/(0|[1-9][0-9]*)\.json$/s;
 
 /** A decoded body's fields, each still unchecked. */
 type Unchecked = { readonly [K in keyof LogEntry]?: unknown };
