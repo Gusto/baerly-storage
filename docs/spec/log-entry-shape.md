@@ -47,7 +47,7 @@ export interface LogEntry {
 | Field        | I   | U   | D   | Notes                                                    |
 | ------------ | --- | --- | --- | -------------------------------------------------------- |
 | `lsn`        | ✓   | ✓   | ✓   | Always present.                                          |
-| `commit_ts`  | ✓   | ✓   | ✓   | ISO-8601 ms.                                             |
+| `commit_ts`  | ✓   | ✓   | ✓   | ISO-8601 ms; see below.                                  |
 | `op`         | ✓   | ✓   | ✓   | One ASCII char.                                          |
 | `collection` | ✓   | ✓   | ✓   | Collection name bound to this `current.json`.            |
 | `doc_id`     | ✓   | ✓   | ✓   | Document primary key (`_id`).                            |
@@ -57,6 +57,8 @@ export interface LogEntry {
 | `origin`     | ?   | ?   | ?   | Optional ORIGIN analogue.                                |
 | `session`    | ✓   | ✓   | ✓   | Embedded in `lsn`; surfaced for dedupe.                  |
 | `seq`        | ✓   | ✓   | ✓   | Embedded in `lsn`; surfaced for ordering.                |
+
+`commit_ts` and the timestamp in `lsn` come from one clock read, taken when the writer mints the entry for its slot: after its tail probe found every lower slot occupied, and again after each lost create race, never earlier than the commit's previous stamp. So an entry's `commit_ts` is no earlier than the creates below it, up to the spread between server clocks. Writers before this rule stamped once per commit, before any lost race.
 
 ## Storage layout
 
