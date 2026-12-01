@@ -76,6 +76,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     }) as typeof real.readdir,
     readFile: wrap(real.readFile, 1),
     writeFile: wrap(real.writeFile, 1),
+    open: wrap(real.open, 1),
     rm: wrap(real.rm, 1),
     realpath: wrap(real.realpath, 1),
     stat: wrap(real.stat, 1),

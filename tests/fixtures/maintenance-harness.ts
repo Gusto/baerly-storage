@@ -97,9 +97,14 @@ export interface Variant {
  * The `memory` + `local-fs` variant matrix both suites run. The only
  * per-suite difference is the tmpdir prefix the `local-fs` arm passes to
  * `mkdtemp`, so it's a parameter — each suite keeps its own tmp namespace
- * without sharing a directory name.
+ * without sharing a directory name. `localFs.fsync: false` turns off the
+ * `local-fs` arm's fsyncs, for a suite whose write volume makes them cost
+ * more than its timeout; the arm still exercises real file I/O.
  */
-export const makeVariants = (tmpPrefix: string): readonly Variant[] => [
+export const makeVariants = (
+  tmpPrefix: string,
+  localFs: { readonly fsync?: boolean } = {},
+): readonly Variant[] => [
   {
     label: "memory",
     build: async () => ({ storage: new MemoryStorage() }),
@@ -109,7 +114,10 @@ export const makeVariants = (tmpPrefix: string): readonly Variant[] => [
     build: async () => {
       const root = await mkdtemp(join(tmpdir(), tmpPrefix));
       return {
-        storage: new LocalFsStorage({ root }),
+        storage: new LocalFsStorage({
+          root,
+          ...(localFs.fsync !== undefined && { fsync: localFs.fsync }),
+        }),
         cleanup: async () => {
           await rm(root, { recursive: true, force: true }).catch(() => {
             // Stale tmp dir under a crashed worker shouldn't fail the

@@ -86,7 +86,9 @@ const countBucketObjects = async (storage: Storage, prefix: string): Promise<num
   return count;
 };
 
-const VARIANTS = makeVariants("baerly-maintenance-e2e-");
+// 5000 sequential writes: with fsync on, the local-fs arm spends minutes
+// in fsync on macOS. Durability is pinned by `local-fs.fsync.test.ts`.
+const VARIANTS = makeVariants("baerly-maintenance-e2e-", { fsync: false });
 
 describe("Synthetic 5000-entry end-to-end gate", () => {
   for (const variant of VARIANTS) {

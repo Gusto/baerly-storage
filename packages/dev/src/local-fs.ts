@@ -1,15 +1,5 @@
 import { createHash } from "node:crypto";
-import {
-  link,
-  mkdir,
-  readdir,
-  readFile,
-  realpath,
-  rename,
-  rm,
-  stat,
-  writeFile,
-} from "node:fs/promises";
+import { link, mkdir, open, readdir, readFile, realpath, rename, rm, stat } from "node:fs/promises";
 import { dirname, join, resolve, sep } from "node:path";
 import {
   BaerlyError,
@@ -68,9 +58,104 @@ const tempPathFor = (finalPath: string): string =>
     `${TEMP_PREFIX}${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
   );
 
+/**
+ * Write `body` to the staging temp and, when `fsync` is on, fsync it, so
+ * the publish that follows never names a file whose data is still only in
+ * the page cache.
+ */
+const writeDurable = async (
+  tmp: string,
+  body: Uint8Array | string,
+  fsync: boolean,
+): Promise<void> => {
+  const handle = await open(tmp, "w");
+  try {
+    await handle.writeFile(body);
+    if (fsync) {
+      await handle.sync();
+    }
+  } finally {
+    await handle.close();
+  }
+};
+
+/**
+ * Errors a filesystem may raise for opening or fsyncing a directory when
+ * it cannot fsync directories at all. The `link`/`rename` being made
+ * durable has already taken effect, so these are tolerated, as
+ * PostgreSQL's `fsync_fname` tolerates them for directories. Anything
+ * else (`EIO`, `ENOSPC`, …) is a real write failure and throws.
+ */
+const DIRECTORY_FSYNC_UNSUPPORTED = new Set([
+  "EINVAL",
+  "EBADF",
+  "ENOTSUP",
+  "EOPNOTSUPP",
+  "EPERM",
+  "EACCES",
+  "EISDIR",
+]);
+
+/**
+ * fsync `dir` so a `link`/`rename`/`mkdir` just published in it survives
+ * power loss. Windows cannot open a directory for fsync, and its rename
+ * durability is not reachable from Node, so this is a no-op there.
+ */
+const syncDirectory = async (dir: string, fsync: boolean): Promise<void> => {
+  if (!fsync || process.platform === "win32") {
+    return;
+  }
+  try {
+    const handle = await open(dir, "r");
+    try {
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+  } catch (error) {
+    if (isErrnoException(error) && DIRECTORY_FSYNC_UNSUPPORTED.has(error.code ?? "")) {
+      return;
+    }
+    throw error;
+  }
+};
+
+/**
+ * fsync the parent of each directory `mkdir(…, { recursive: true })`
+ * created, from `first` (the shallowest, as `mkdir` returns it) down to
+ * `leaf`, so the new directory entries survive power loss with the object
+ * published inside them.
+ */
+const syncCreatedDirectories = async (
+  first: string | undefined,
+  leaf: string,
+  fsync: boolean,
+): Promise<void> => {
+  if (first === undefined || !fsync) {
+    return;
+  }
+  const created: string[] = [];
+  for (let dir = leaf; dir.length >= first.length; dir = dirname(dir)) {
+    created.push(dir);
+    if (dir === first) {
+      break;
+    }
+  }
+  for (const dir of created.toReversed()) {
+    await syncDirectory(dirname(dir), fsync);
+  }
+};
+
 export interface LocalFsStorageOptions {
   /** Root directory; treated as "the bucket". */
   root: string;
+  /**
+   * `false` skips every fsync, so a put no longer survives power loss
+   * (it stays atomic for readers). Default `true`. Only for throwaway
+   * directories whose durability does not matter, such as test suites
+   * that write thousands of objects.
+   */
+  fsync?: boolean;
 }
 
 const utf8Encoder = new TextEncoder();
@@ -122,11 +207,18 @@ const compareKeysUtf8 = (a: string, b: string): number => {
  * Identical bodies share an ETag across runs — the property that
  * makes this adapter useful for fixture-based tests.
  *
- * Writes are atomic via `writeFile(temp) + rename(final)`; readers
- * never see a partially-written file. The temp is always a sibling of
- * its destination — `rename(2)`/`link(2)` fail with `EXDEV` across
- * filesystems, and the bucket root is routinely on a different volume
- * from `os.tmpdir()` (see `tempPathFor`).
+ * Writes are all-or-nothing, as the `Storage.put` contract requires: a
+ * put fsyncs the parent of any directory it had to create, writes and
+ * fsyncs a temp, publishes it with `rename(2)` (or `link(2)` for
+ * create-only), then fsyncs the destination directory before it
+ * resolves. A reader never sees a partially-written file, and a put that
+ * resolved survives power loss with its whole body; a crash before the
+ * publish leaves only the hidden temp. A filesystem that cannot fsync a
+ * directory (see `DIRECTORY_FSYNC_UNSUPPORTED`) skips that step, and
+ * `fsync: false` skips every sync for throwaway test directories. The temp is always a
+ * sibling of its destination — `rename(2)`/`link(2)` fail with `EXDEV`
+ * across filesystems, and the bucket root is routinely on a different
+ * volume from `os.tmpdir()` (see `tempPathFor`).
  *
  * `ifNoneMatch:"*"` uses `link(2)` (atomic exclusive create; `EEXIST` ⇒
  * key exists) so concurrent creates have exactly one winner. temp+`link`
@@ -177,9 +269,12 @@ export class LocalFsStorage implements Storage {
   #realRoot: string | undefined;
   /** Set once the root's key encoding is known to be current. */
   #formatChecked = false;
+  /** See {@link LocalFsStorageOptions.fsync}. */
+  readonly #fsync: boolean;
 
   constructor(opts: LocalFsStorageOptions) {
     this.#root = resolve(opts.root);
+    this.#fsync = opts.fsync ?? true;
   }
 
   async get(key: string, opts?: StorageGetOptions): Promise<StorageGetResult | null> {
@@ -209,7 +304,8 @@ export class LocalFsStorage implements Storage {
     await this.#ensureFormat(true);
     // Create the parent before taking the lock, so the `realpath` behind
     // `#lockKey` has a directory to canonicalize.
-    await mkdir(dirname(path), { recursive: true });
+    const firstCreated = await mkdir(dirname(path), { recursive: true });
+    await syncCreatedDirectories(firstCreated, dirname(path), this.#fsync);
     // Every mutation of a key is serialized against every other. `ifMatch`
     // is the reason: it reads the current body, compares etags, and only
     // then publishes, with awaited fs ops in between — so unguarded, two
@@ -238,8 +334,9 @@ export class LocalFsStorage implements Storage {
       // Atomic exclusive create via link(2) — see class JSDoc.
       const tmp = tempPathFor(path);
       try {
-        await writeFile(tmp, body);
+        await writeDurable(tmp, body, this.#fsync);
         await link(tmp, path);
+        await syncDirectory(dirname(path), this.#fsync);
       } catch (error) {
         if (isErrnoException(error) && error.code === "EEXIST") {
           throw new BaerlyError(
@@ -286,8 +383,9 @@ export class LocalFsStorage implements Storage {
     // write. See `tempPathFor` for why the temp must be a sibling.
     const tmp = tempPathFor(path);
     try {
-      await writeFile(tmp, body);
+      await writeDurable(tmp, body, this.#fsync);
       await rename(tmp, path);
+      await syncDirectory(dirname(path), this.#fsync);
     } catch (error) {
       throw new BaerlyError(
         "InvalidResponse",
@@ -590,7 +688,7 @@ export class LocalFsStorage implements Storage {
           `have been merged by the filesystem.`,
       );
     }
-    await stampFormatMarker(marker);
+    await stampFormatMarker(marker, this.#fsync);
     this.#formatChecked = true;
   }
 
@@ -683,11 +781,12 @@ const readFormatMarker = async (marker: string): Promise<boolean> => {
  * as `ifNoneMatch:"*"`. Losing that race to a concurrent opener is fine as
  * long as what it wrote is the current encoding.
  */
-const stampFormatMarker = async (marker: string): Promise<void> => {
+const stampFormatMarker = async (marker: string, fsync: boolean): Promise<void> => {
   const tmp = tempPathFor(marker);
   try {
-    await writeFile(tmp, `${JSON.stringify({ key_encoding: KEY_ENCODING })}\n`);
+    await writeDurable(tmp, `${JSON.stringify({ key_encoding: KEY_ENCODING })}\n`, fsync);
     await link(tmp, marker);
+    await syncDirectory(dirname(marker), fsync);
   } catch (error) {
     if (isErrnoException(error) && error.code === "EEXIST" && (await readFormatMarker(marker))) {
       return;
