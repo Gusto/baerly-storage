@@ -94,8 +94,8 @@ export const provisionCollection = (
  * Build a valid `LogEntry` for sequence `seq`, with launch defaults that
  * satisfy the wire shape for an `I` op (the common seed case). Override
  * any field — `op` / `collection` / `doc_id` / `after` / `session` are
- * the usual ones. Internal: the seeders below build on it; export when a
- * test first needs the literal in hand rather than a PUT.
+ * the usual ones. `collection` is the collection that owns the slot. The
+ * seeders below build on it.
  *
  * `I` and `U` entries default to the minimal post-image
  * `after: { _id: doc_id }`, derived from the resolved `doc_id`, because
@@ -103,14 +103,18 @@ export const provisionCollection = (
  * shape the writer never produces. `D` entries carry no `after`. An
  * explicit `after` override (including `after: undefined`) wins.
  */
-const logStateEntry = (seq: number, overrides: Partial<LogEntry> = {}): LogEntry => {
+export const logStateEntry = (
+  seq: number,
+  overrides: Partial<LogEntry> = {},
+  collection = "c",
+): LogEntry => {
   const op = overrides.op ?? "I";
   const docId = overrides.doc_id ?? `d${seq}`;
   return {
     lsn: `lsn-${seq}`,
     commit_ts: "2026-01-01T00:00:00.000Z",
     op,
-    collection: "c",
+    collection,
     doc_id: docId,
     session: "ssn001",
     seq,
@@ -123,7 +127,9 @@ const logStateEntry = (seq: number, overrides: Partial<LogEntry> = {}): LogEntry
  * PUT one raw `log/<seq>.json` object under `logPrefix` carrying a valid
  * `LogEntry`. `logPrefix` is the manifest prefix
  * (`<…>/manifests/<collection>`); the `/log/<seq>.json` join is owned by
- * `logObjectKey`. `overrides` are forwarded to {@link logStateEntry}.
+ * `logObjectKey`. `overrides` are forwarded to {@link logStateEntry}; the
+ * entry's `collection` defaults to the prefix's trailing segment, the
+ * collection that owns the slot.
  */
 export const seedLogEntry = async (
   storage: Storage,
@@ -131,7 +137,7 @@ export const seedLogEntry = async (
   seq: number,
   overrides: Partial<LogEntry> = {},
 ): Promise<LogEntry> => {
-  const entry = logStateEntry(seq, overrides);
+  const entry = logStateEntry(seq, overrides, logPrefix.slice(logPrefix.lastIndexOf("/") + 1));
   await storage.put(logObjectKey(logPrefix, seq), encodeJsonBytes(entry));
   return entry;
 };

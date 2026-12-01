@@ -67,6 +67,7 @@ const seedEntriesDeterministic = async (
         session: "cost-test",
         seq,
         doc_id: `t-${seq}`,
+        after: { _id: `t-${seq}` },
       }),
     );
     await storage.put(logObjectKey(TABLE_PREFIX, seq), body);

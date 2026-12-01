@@ -63,7 +63,7 @@ describe("Writer fate across S3 adapter retries", () => {
   );
 
   test.each(["unavailable", "malformed"] as const)(
-    "an internal lost-ack retry ending in 412 and %s readback remains ambiguous",
+    "an internal lost-ack retry ending in 412 and %s readback never resolves as foreign",
     async (readback) => {
       const bucket = new MemoryStorage();
       await createCurrentJson(bucket, CURRENT_KEY, logStateCurrentJson());
@@ -138,7 +138,14 @@ describe("Writer fate across S3 adapter retries", () => {
         doc_id: "one",
         after: { _id: "one" },
       });
-      expect(failure).toMatchObject({ code: "AmbiguousCommit", retriable: false });
+      // An unreadable occupant leaves the fate unresolved; one that does not
+      // decode is refused as a corrupt slot. Neither probes past the slot.
+      expect(failure).toMatchObject(
+        readback === "unavailable"
+          ? { code: "AmbiguousCommit", retriable: false }
+          : { code: "InvalidResponse", retriable: false },
+      );
+      expect(logPutAttempts).toBe(2);
     },
   );
 });

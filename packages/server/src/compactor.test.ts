@@ -1013,20 +1013,27 @@ describe("compact", () => {
     const inner = new MemoryStorage();
     const collectionPrefix = KEY.slice(0, KEY.lastIndexOf("/"));
     await bootstrap(inner, KEY);
-    const entry = encodeJsonBytes({
-      seq: 0,
-      op: "I",
-      collection: COLL,
-      doc_id: "d0",
-      after: { _id: "d0" },
-    });
+    // A valid entry for whichever slot is read: the probe validates each.
+    const entryAt = (key: string): Uint8Array => {
+      const seq = Number(/(\d+)\.json$/.exec(key)![1]);
+      return encodeJsonBytes({
+        lsn: `lsn-${seq}`,
+        commit_ts: "2026-01-01T00:00:00.000Z",
+        seq,
+        op: "I",
+        collection: COLL,
+        session: "ssn001",
+        doc_id: `d${seq}`,
+        after: { _id: `d${seq}` },
+      });
+    };
     let logGets = 0;
     const putKeys: string[] = [];
     const alwaysOccupied: Storage = {
       async get(key, opts) {
         if (key.startsWith(`${collectionPrefix}/${LOG_KEY_PREFIX}/`)) {
           logGets++;
-          return { body: entry, etag: "always-occupied" };
+          return { body: entryAt(key), etag: "always-occupied" };
         }
         return inner.get(key, opts);
       },

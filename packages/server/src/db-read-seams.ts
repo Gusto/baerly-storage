@@ -15,8 +15,6 @@ import {
   certifiedDeleteFloor,
   type CurrentJson,
   type CurrentJsonRead,
-  decodeJsonBytes,
-  storedJsonParseError,
   logDeleteFloorOf,
   logObjectKey,
   type LogEntry,
@@ -27,6 +25,7 @@ import {
 } from "@baerly/protocol";
 import { isOwnCollection } from "./collection-alias.ts";
 import type { Db } from "./db.ts";
+import { decodeLogObject } from "./log-entry-codec.ts";
 import { probeTailChunk, probeTailFrom, type TailProbeChunk } from "./log-tail.ts";
 import { assertNameSegment } from "./path-segment.ts";
 import type { CollectionReadContext } from "./query.ts";
@@ -115,8 +114,9 @@ export const getCurrentJson = async (
  * `manifests/<collection>/log/<seq>.json`. Returns `null`
  * when the entry is missing — this typically means the GC sweeper
  * deleted the entry between a `readCurrentJson` and this GET.
- * Throws `BaerlyError{code:"InvalidResponse"}` on a body
- * that isn't valid JSON.
+ * Throws `BaerlyError{code:"InvalidResponse"}` on a committed-but-corrupt
+ * slot: a body that is not a log entry for this collection at this
+ * `seq` (`decodeLogObject`).
  *
  * `current` is the manifest this read is floored against — pass the
  * same one the `seq` was derived from. It is a parameter rather than
@@ -197,13 +197,7 @@ const readLogEntry = async (
   if (got === null) {
     return null;
   }
-  let parsed: unknown;
-  try {
-    parsed = decodeJsonBytes(got.body);
-  } catch {
-    throw storedJsonParseError(`log entry at ${key}: body is not valid JSON`, got.body.byteLength);
-  }
-  const entry = parsed as LogEntry;
+  const entry = decodeLogObject(key, got.body);
   // On R2 an NFC name addresses a legacy non-NFC spelling's objects;
   // the change feed refuses them as every read does.
   isOwnCollection(entry.collection, collection);
@@ -252,8 +246,8 @@ export const probeLogTail = async (
  *
  * @throws BaerlyError code="Internal" — `hint` is below the floor, as
  *         for {@link probeLogTail}.
- * @throws BaerlyError code="InvalidResponse" — an occupied slot does
- *         not hold valid JSON.
+ * @throws BaerlyError code="InvalidResponse" — an occupied slot is
+ *         committed but corrupt (`decodeLogObject`).
  * @throws BaerlyError code="InvalidConfig" — an entry names a
  *         canonically-equivalent but byte-different collection, as for
  *         {@link getLogEntry}.

@@ -108,7 +108,6 @@ import {
   currentRequestLedger,
   encodeJsonBytes,
   type LogEntry,
-  logObjectKey,
   MAX_PARALLEL_LOG_READS,
   type Storage,
 } from "@baerly/protocol";
@@ -430,22 +429,6 @@ const depthZeroBreak = (
   return undefined;
 };
 
-/**
- * `entry` as a log entry: a log body must be a JSON object, as
- * `walkLogRange` requires below the tail hint.
- *
- * @throws BaerlyError code="InvalidResponse" — it is not.
- */
-const asLogEntry = (entry: unknown, prefix: string, seq: number): LogEntry => {
-  if (!isPlainObject(entry)) {
-    throw new BaerlyError(
-      "InvalidResponse",
-      `tree fold: log entry at ${logObjectKey(prefix, seq)} is not a JSON object`,
-    );
-  }
-  return entry as unknown as LogEntry;
-};
-
 /** Log GETs the next batch may charge: the planner's headroom, pinned reserve included. */
 const batchRoom = (planner: FoldPlanner, budget: number): number =>
   Math.floor((budget - planner.charge) / GET_CHARGE);
@@ -737,7 +720,7 @@ export const prepareTreeFold = async (
       atTail = probe.kind === "exact";
       batch = probe.entries.map((entry) => ({
         seq: next,
-        entry: asLogEntry(entry, prefix, next),
+        entry,
         bytes,
       }));
     }

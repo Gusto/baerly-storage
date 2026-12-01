@@ -310,7 +310,16 @@ describe("Writer commit over S3HttpStorage: outer storage calls vs HTTP requests
 
   test("defaults, foreign occupant at log/0 read back through 2 SlowDowns, log/1 all 500 — one create per slot, one readback per slot; AmbiguousCommit", async () => {
     const readbackFailures = 2;
-    const foreign = JSON.stringify({ session: "foreign-session", seq: 0 });
+    const foreign = JSON.stringify({
+      lsn: "2c12m29vv_foreign-session_7vvvvvvvvvv",
+      commit_ts: "2026-01-01T00:00:00.000Z",
+      op: "I",
+      collection: "tickets",
+      doc_id: "peer",
+      session: "foreign-session",
+      seq: 0,
+      after: { _id: "peer" },
+    });
     const { counted, issued, commit } = await setup({
       // log/0: a foreign writer lands first, so our create sees a genuine
       // 412 after one HTTP attempt. log/1: 500 on every attempt.

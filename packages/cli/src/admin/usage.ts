@@ -51,15 +51,12 @@ import { type ArgsDef } from "citty";
 import {
   BaerlyError,
   certifiedDeleteFloor,
-  decodeJsonBytes,
-  storedJsonParseError,
-  type LogEntry,
   logObjectKey,
   logSeqStartOf,
   readCurrentJson,
   type Storage,
 } from "@baerly/protocol";
-import { findLogTail } from "@baerly/server/_internal/kernel";
+import { decodeLogObject, findLogTail } from "@baerly/server/_internal/kernel";
 import { parseBucketUri } from "../bucket-uri.ts";
 import { loadAppConfig } from "../config.ts";
 import { LEGACY_NAME_MIGRATION, legacyIdReport } from "../legacy-names.ts";
@@ -138,18 +135,7 @@ const readCommitTsMs = async (storage: Storage, key: string): Promise<number | n
   if (got === null) {
     return null;
   }
-  let parsed: LogEntry;
-  try {
-    parsed = decodeJsonBytes<LogEntry>(got.body);
-  } catch {
-    throw storedJsonParseError(
-      `usage scan: log entry at ${key} is not valid JSON`,
-      got.body.byteLength,
-    );
-  }
-  if (typeof parsed.commit_ts !== "string") {
-    throw new BaerlyError("InvalidResponse", `usage scan: log entry at ${key} missing commit_ts`);
-  }
+  const parsed = decodeLogObject(key, got.body);
   const ms = Date.parse(parsed.commit_ts);
   if (!Number.isFinite(ms)) {
     throw new BaerlyError(

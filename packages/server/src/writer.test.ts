@@ -5,6 +5,7 @@ import {
   type LogEntry,
   createCurrentJson,
   getOrCreateMemoryStorageForBucket,
+  logObjectKey,
   MAINTENANCE_MIN_LIVE_BYTES,
   MAINTENANCE_TAIL_HINT_REFRESH_WRITES,
   MemoryStorage,
@@ -1390,17 +1391,17 @@ describe("Writer — insert guard (first insert wins)", () => {
     await expect(durableLogSeqs(storage)).resolves.toEqual([0]);
   });
 
-  test("a same-doc_id entry for a different collection in the window does not block", async () => {
+  test("an entry naming a different collection in the window refuses; nothing commits past it", async () => {
     // Log prefixes are per collection, so the window only ever holds this
     // collection's entries; an entry naming another collection under this
-    // prefix is foreign data and must not be read as this doc's row.
+    // prefix is a corrupt slot, never this doc's row and never a lost race.
     const storage = new MemoryStorage();
     await createCurrentJson(storage, CURRENT_KEY, seedCurrent());
     await seedLogEntry(storage, MANIFEST, 0, { collection: "elsewhere", doc_id: DOC });
     const writer = new Writer({ storage, currentJsonKey: CURRENT_KEY });
 
-    const result = await guardedInsert(writer, 0);
-    expect(result.entry.seq).toBe(1);
+    await expect(guardedInsert(writer, 0)).rejects.toMatchObject({ code: "InvalidResponse" });
+    await expect(storage.get(logObjectKey(MANIFEST, 1))).resolves.toBeNull();
   });
 
   test.each(["U", "D"] as const)(

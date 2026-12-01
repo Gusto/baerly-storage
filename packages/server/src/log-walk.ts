@@ -28,12 +28,11 @@ import {
   type LogEntry,
   type Storage,
   BaerlyError,
-  decodeJsonBytes,
-  storedJsonParseError,
   logObjectKey,
   MAX_PARALLEL_LOG_READS,
 } from "@baerly/protocol";
 import { isOwnCollection } from "./collection-alias.ts";
+import { decodeLogObject } from "./log-entry-codec.ts";
 
 /** Options for the log-walk reads. */
 export interface LogWalkOptions {
@@ -53,8 +52,9 @@ export interface LogWalkOptions {
  * @throws BaerlyError code="Internal" when the key resolves to no
  *   body — a hole inside `[log_seq_start, tail_hint)` is a corruption
  *   the kernel can't continue past.
- * @throws BaerlyError code="InvalidResponse" when the body isn't
- *   valid JSON or isn't a JSON object.
+ * @throws BaerlyError code="InvalidResponse" when the body is not a log
+ *   entry for this collection at this slot (`decodeLogObject`): a
+ *   committed-but-corrupt slot.
  */
 export const readLogEntry = async (
   storage: Storage,
@@ -95,16 +95,7 @@ const readLogEntryWithBytes = async (
     );
   }
   opts?.onBody?.(got.body.byteLength);
-  let entry: unknown;
-  try {
-    entry = decodeJsonBytes<unknown>(got.body);
-  } catch {
-    throw storedJsonParseError(`log-walk: malformed log entry at ${key}`, got.body.byteLength);
-  }
-  if (typeof entry !== "object" || entry === null || Array.isArray(entry)) {
-    throw new BaerlyError("InvalidResponse", `log-walk: log entry at ${key} is not a JSON object`);
-  }
-  return { entry: entry as LogEntry, bytes: got.body.byteLength };
+  return { entry: decodeLogObject(key, got.body), bytes: got.body.byteLength };
 };
 
 /**
@@ -124,7 +115,7 @@ const readLogEntryWithBytes = async (
  * zero GETs.
  *
  * Same error semantics as {@link readLogEntry}: a missing entry
- * throws `Internal`, a malformed body throws `InvalidResponse`.
+ * throws `Internal`, a corrupt one throws `InvalidResponse`.
  */
 export const walkLogRange = async (
   storage: Storage,

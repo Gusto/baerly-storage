@@ -345,7 +345,7 @@ export const compactInternal = async (
     const exact = await probeTailFrom(storage, collectionPrefix, probeFloor, {
       ...(options.signal !== undefined && { signal: options.signal }),
     });
-    probe = { kind: "exact", ...exact, complete: true };
+    probe = { kind: "exact", ...exact };
   } else {
     // Size the probe from the invocation's request ledger, net of the fold
     // it may certify: the prior-snapshot GET, `maxPerRun` log GETs and the
