@@ -49,8 +49,8 @@ export interface RequestOptions {
    * Marks a `POST` insert whose `_id` the SDK minted and sent as `mintedId`.
    * Only such a request may be resent after a transport failure: every
    * attempt after the first adds `resend: true` and `elapsedMs` (time since
-   * the first attempt's send, monotonic clock) to the body, and if the
-   * first attempt had committed, the server answers `201 { _id }` and
+   * the first attempt's send, using wall and monotonic clocks) to the body.
+   * If the first attempt had committed, the server answers `201 { _id }` and
    * writes nothing, even after a peer deleted or updated the row.
    */
   readonly mintedInsert?: true;
@@ -286,25 +286,34 @@ export const request = async <T>(ctx: RequestContext, opts: RequestOptions): Pro
   }
   const body = opts.body === undefined ? undefined : JSON.stringify(opts.body);
   // Every attempt after the first of a minted insert adds `resend: true`
-  // and `elapsedMs`, the time since the first attempt's send on the
-  // monotonic `performance.now()` clock (rounded up: a larger value only
-  // makes the server search further back). The server searches the log
-  // that far back for a commit of the first attempt that a peer has since
-  // deleted or updated. The first attempt's bytes are unchanged.
+  // and `elapsedMs`, the larger of wall and monotonic elapsed time,
+  // rounded up. Wall time includes sleep that pauses the monotonic clock;
+  // monotonic time covers a backward wall-clock correction while awake.
+  // A larger value only makes the server search further back for a
+  // commit of the first attempt that a peer has since
+  // deleted or updated. Snapshot the serialized body so caller mutations
+  // during the first attempt cannot change a resend's document.
   const mintedBody =
-    opts.mintedInsert === true && typeof opts.body === "object" && opts.body !== null
-      ? opts.body
+    opts.mintedInsert === true &&
+    typeof opts.body === "object" &&
+    opts.body !== null &&
+    body !== undefined
+      ? JSON.parse(body)
       : undefined;
   let firstSentAt = 0;
+  let firstWallSentAt = 0;
   const bodyFor = (attempt: number): string | undefined => {
     if (attempt === 1) {
       firstSentAt = performance.now();
+      firstWallSentAt = Date.now();
       return body;
     }
     if (mintedBody === undefined) {
       return body;
     }
-    const elapsedMs = Math.ceil(performance.now() - firstSentAt);
+    const elapsedMs = Math.ceil(
+      Math.max(0, performance.now() - firstSentAt, Date.now() - firstWallSentAt),
+    );
     return JSON.stringify({ ...mintedBody, resend: true, elapsedMs });
   };
   const signal =

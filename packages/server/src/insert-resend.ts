@@ -42,7 +42,8 @@ export interface ResendLookback {
   readonly mintedAtMs: number;
   /**
    * Milliseconds between the first attempt's send and this resend's,
-   * measured by the client on a monotonic clock (the body's `elapsedMs`).
+   * using the larger of client wall and monotonic elapsed times (the
+   * body's `elapsedMs`).
    */
   readonly elapsedMs: number;
   /** This server's `Date.now()` when the resend arrived. */
