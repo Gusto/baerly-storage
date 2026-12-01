@@ -256,8 +256,10 @@ export interface CommitVerdict {
  * With `replayIdentical`, a live last entry whose `after` equals the
  * insert's body is not a collision but this insert's own earlier success
  * (an SDK resending an auto-ID insert): the commit returns that entry and
- * writes nothing. With `resend` as well, any entry for the doc in the
- * window, a `D` or a `U` included, is taken as that earlier success.
+ * writes nothing. A last `D` is taken as that earlier success too, since
+ * the SDK mints a fresh `_id` per call: a resend committed the insert and
+ * a peer deleted the row. With `resend` as well, any entry for the doc in
+ * the window, a `D` or a `U` included, is taken as that earlier success.
  * The decision is `priorInsertDecision` (`./doc-id.ts`), the rule the
  * caller's check read applies too.
  *
@@ -272,7 +274,7 @@ export interface InsertGuard {
   readonly absentBelowSeq: number;
   /**
    * Treat a live `I` / `U` for the doc whose `after` equals the body
-   * (`insertReplaysRow`) as this insert's original success: return it
+   * (`insertReplaysRow`), or a `D` of it, as this insert's original success: return it
    * as the commit result, with no create and no maintenance tick. Set only for an
    * SDK-minted `_id` (`runInsert`'s `mintedId`); a caller-chosen `_id`
    * keeps strict `AlreadyExists`. Default `false`.
@@ -293,9 +295,9 @@ export interface CommitResult {
    * The committed `LogEntry`. Caller can ack on `entry.lsn`. For a
    * guarded insert that replayed ({@link InsertGuard.replayIdentical}),
    * it is instead the stored entry in the guarded window that decided the
-   * replay (a live `I` / `U` whose `after` the body matched, or, for a
-   * {@link InsertGuard.resend}, the newest entry for the doc, a `D`
-   * included), written by an earlier commit, and this call wrote nothing.
+   * replay (a live `I` / `U` whose `after` the body matched, a `D` of the
+   * doc, or, for a {@link InsertGuard.resend}, the newest entry for the
+   * doc), written by an earlier commit, and this call wrote nothing.
    */
   readonly entry: LogEntry;
 
@@ -1405,10 +1407,11 @@ const assertAdmissionShape = (input: CommitInput): void => {
  * Window decision for a guarded insert. `window` holds the log entries
  * in `[absentBelowSeq, seq)` in seq order, unfiltered. The LAST entry for
  * this `(collection, doc_id)` decides, by `priorInsertDecision`: no
- * entry, or `"absent"` (a `D`, unless the insert is a resend), lets the
+ * entry, or `"absent"` (a `D` for a caller-chosen `_id`), lets the
  * insert commit (`undefined`). `"replay"` (a live `I` / `U` equal to an
- * SDK-minted body, or any entry for a resend) is the insert's own earlier
- * success, and the entry is returned. `"exists"` throws `AlreadyExists`.
+ * SDK-minted body, a `D` of an SDK-minted `_id`, or any entry for a
+ * resend) is the insert's own earlier success, and the entry is returned.
+ * `"exists"` throws `AlreadyExists`.
  *
  * @throws BaerlyError code="AlreadyExists"
  */

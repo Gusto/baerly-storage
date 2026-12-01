@@ -315,12 +315,21 @@ describe("insert: inserts that are not resends keep their rules", () => {
     await expect(logSeqs()).resolves.toEqual([0, 1]);
   });
 
-  test("(f) a minted first attempt after a delete commits, as before", async () => {
+  test("(f) a minted first attempt after a delete in the read's tail writes nothing", async () => {
     const id = uuidv7();
     await minted({ _id: id, title: "t" });
     await quiet(() => db.collection(COLL).delete(id));
-    await expect(minted({ _id: id, title: "t" })).resolves.toEqual({ _id: id });
-    await expect(logSeqs()).resolves.toEqual([0, 1, 2]);
+    const asMinted = foldedGets(storage, 0);
+    await expect(
+      insertVia(asMinted.storage, { _id: id, title: "t" }, { mintedId: id }),
+    ).resolves.toEqual({ _id: id });
+    await expect(logSeqs()).resolves.toEqual([0, 1]);
+    // The D is found in the check read's own tail: no GET beyond a read's.
+    const asRead = foldedGets(storage, 0);
+    await expect(
+      Db.create({ storage: asRead.storage, app: APP, tenant: TENANT }).collection(COLL).get(id),
+    ).resolves.toBeUndefined();
+    expect(asMinted.gets()).toBe(asRead.gets());
   });
 
   test("(f) a minted first attempt makes no extra storage call when the tail is younger than the skew window", async () => {

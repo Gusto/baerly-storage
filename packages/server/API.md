@@ -496,7 +496,7 @@ The JS SDK is the canonical path. Reach for `curl` only when debugging. Mutation
 | `PUT    /v1/c/:collection/:id` | `{"doc":{...}}`   | `200 {modified}` |
 | `DELETE /v1/c/:collection/:id` | —                 | `204`            |
 
-Reads (`GET /v1/c/:collection[/:id]`, `GET /v1/count?collection=…`, `GET /v1/since?collection=…&cursor=…`) take no body and return `{ data, _meta }` or a route-specific envelope. A flat `POST` body (no `doc` wrapper) returns `400 SchemaError "Request body must be { doc: object }"` — wording is locked by `assertJsonBodyField` in the kernel. `POST` accepts `"mintedId"` (UUIDv7 = `doc._id`): resends replay a matching live row, else `AlreadyExists`; with `"resend": true` plus `"elapsedMs"` (SDK retries) any write of the `_id` since the first attempt returns `201`, nothing written. Deletion permits reinsertion; each auto-ID `insert(doc)` mints anew. See RECIPES.md.
+Reads (`GET /v1/c/:collection[/:id]`, `GET /v1/count?collection=…`, `GET /v1/since?collection=…&cursor=…`) take no body and return `{ data, _meta }` or a route-specific envelope. A flat `POST` body (no `doc` wrapper) returns `400 SchemaError "Request body must be { doc: object }"` — wording is locked by `assertJsonBodyField` in the kernel. `POST` accepts `"mintedId"` (UUIDv7 = `doc._id`): resends replay a matching live row, else `AlreadyExists`; with `"resend": true` plus `"elapsedMs"` (SDK retries) any write of the `_id` since the first attempt returns `201`, nothing written. With `mintedId` a deleted `_id` replays too; each auto-ID `insert(doc)` mints anew. See RECIPES.md.
 
 ### Liveness probe (`GET /v1/healthz`)
 

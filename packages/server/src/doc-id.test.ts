@@ -118,7 +118,7 @@ describe("priorInsertDecision", () => {
     ["caller", "D", undefined, "absent"],
     ["minted", "I", { title: "t", _id: "x" }, "replay"],
     ["minted", "U", { _id: "x", title: "other" }, "exists"],
-    ["minted", "D", undefined, "absent"],
+    ["minted", "D", undefined, "replay"],
     ["resend", "I", { _id: "x", title: "other" }, "replay"],
     ["resend", "U", { _id: "x", title: "other" }, "replay"],
     ["resend", "D", undefined, "replay"],

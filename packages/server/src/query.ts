@@ -757,9 +757,17 @@ const withLiveBefore = (
  * commits nothing, whether the check read or the writer's insert guard
  * finds the row. A live row with any other body still throws
  * `AlreadyExists`. "Live" covers a `U`: a body equal to a later update's
- * post-image also replays. A caller-chosen `_id` never replays, even onto
- * an identical row, so a run-once guard like
- * `insert({ _id: "migration-x", done: true })` has at most one winner.
+ * post-image also replays. A `D` of `_id` replays too, when the check
+ * read's tail entries or the writer's insert guard hold it: the SDK mints
+ * a fresh UUIDv7 per call, so any entry for a minted `_id` means this
+ * insert already committed (a resend overtook this first attempt) and a
+ * peer deleted the row; re-inserting would resurrect it. Searching the
+ * tail entries the read already holds costs no storage call, so a fold
+ * that absorbed both the `I` and the `D` before the check read hides them
+ * and the insert commits again. A caller-chosen `_id` never replays, even
+ * onto an identical row, so a run-once guard like
+ * `insert({ _id: "migration-x", done: true })` has at most one winner, and
+ * it inserts again after a delete.
  *
  * **Resend recognition.** `opts.resend` (with `mintedId`; the HTTP body's
  * `resend` and `elapsedMs`, which the SDK sets on every attempt after the
@@ -894,6 +902,20 @@ export const runInsert = async <T extends DocumentData>(
       return { _id };
     }
     throw insertAlreadyExists(ctx.collectionName, _id);
+  }
+  // A minted first attempt with no live row: an entry for its `_id` in the
+  // read's tail (a `D`, since no row is live) means a resend of this
+  // insert overtook it and committed, and a peer then deleted the row. The
+  // tail is already in memory, so this costs no storage call; a fold that
+  // absorbed both entries before this read hides them.
+  if (identity === "minted" && existing.folded !== undefined) {
+    const prior = existing.folded.tail.findLast(
+      (e) => e.doc_id === _id && isOwnCollection(e.collection, ctx.collectionName),
+    );
+    if (prior !== undefined && priorInsertDecision(identity, prior, body) === "replay") {
+      recordInsertReplay(ctx.collectionName);
+      return { _id };
+    }
   }
   // A resend with no live row: its first attempt may still have committed
   // and been deleted or rewritten by a peer since, so search the log back

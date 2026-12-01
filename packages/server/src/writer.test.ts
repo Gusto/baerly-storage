@@ -1509,6 +1509,19 @@ describe("Writer — insert guard (first insert wins)", () => {
       await expect(durableLogSeqs(storage)).resolves.toEqual([0]);
     });
 
+    test("a D of the doc last in the window: returns it, no PUT", async () => {
+      const storage = new MemoryStorage();
+      await seedLiveIdentical(storage);
+      await seedLogEntry(storage, MANIFEST, 1, { collection: COLL, doc_id: DOC, op: "D" });
+      const writer = new Writer({ storage, currentJsonKey: CURRENT_KEY });
+      const putSpy = vi.spyOn(storage, "put");
+
+      const result = await replayInsert(writer, true, "other");
+      expect(result.entry).toMatchObject({ seq: 1, op: "D" });
+      expect(putSpy).not.toHaveBeenCalled();
+      await expect(durableLogSeqs(storage)).resolves.toEqual([0, 1]);
+    });
+
     test("a different live body still throws AlreadyExists", async () => {
       const storage = new MemoryStorage();
       await seedLiveIdentical(storage);

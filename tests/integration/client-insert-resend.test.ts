@@ -57,24 +57,30 @@ test("an accepted deeply nested insert supports an identical HTTP resend", async
   await expect(db.collection("notes").where({}).all()).resolves.toHaveLength(1);
 });
 
-test("a minted resend after deletion reinserts the row", async () => {
+test("a minted resend after deletion writes nothing; without mintedId it reinserts", async () => {
   const db = Db.create({ storage: new MemoryStorage(), app: "client-resend", tenant: "deleted" });
   const router = createRouter({ db });
   const _id = uuidv7();
   const doc = { _id, title: "original" };
-  const send = () =>
+  const send = (body: unknown) =>
     router.request("/v1/c/notes", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ doc, mintedId: _id }),
+      body: JSON.stringify(body),
     });
-  const first = await send();
+  const first = await send({ doc, mintedId: _id });
   expect(first.status).toBe(201);
   await db.collection("notes").delete(_id);
   await expect(db.collection("notes").get(_id)).resolves.toBeUndefined();
-  const resend = await send();
+  // The same bytes again, as a proxy resending them would: the log holds
+  // this `_id`'s I and D, so the insert already committed.
+  const resend = await send({ doc, mintedId: _id });
   expect(resend.status).toBe(201);
   await expect(resend.json()).resolves.toEqual({ _id });
+  await expect(db.collection("notes").get(_id)).resolves.toBeUndefined();
+  // A caller-chosen `_id` re-inserts after the delete.
+  const reinsert = await send({ doc });
+  expect(reinsert.status).toBe(201);
   await expect(db.collection("notes").get(_id)).resolves.toEqual(doc);
 });
 

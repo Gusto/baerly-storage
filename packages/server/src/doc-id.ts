@@ -130,10 +130,14 @@ const insertReplaysRow = (body: DocumentData, stored: DocumentData | undefined):
  * earlier entry for it:
  *
  * - `"caller"`: the caller chose it (`Collection.insert`, or an HTTP body
- *   without `mintedId`). A live row is `AlreadyExists`.
+ *   without `mintedId`). A live row is `AlreadyExists`; after a `D` the
+ *   insert commits again.
  * - `"minted"`: an SDK minted it (`mintedId`) and this is its first
  *   attempt. A live row equal to the body replays; any other is
- *   `AlreadyExists`.
+ *   `AlreadyExists`. A `D` replays: the SDK mints a fresh UUIDv7 per
+ *   call, so a delete of this `_id` means the insert's own `I` already
+ *   committed (through a resend that overtook this attempt) and a peer
+ *   deleted it.
  * - `"resend"`: an SDK minted it and is resending the insert
  *   (`mintedId` plus `resend`). Any entry for the `_id` since its first attempt is
  *   the first attempt's commit, or a peer's later write over it.
@@ -159,7 +163,10 @@ export const insertIdentity = (minted: boolean, resend: boolean): InsertIdentity
  * insert decides the same way. A resend replays on any entry: a `D` or a
  * `U` after its first attempt's `I` proves that `I` committed, so
  * committing again would re-insert a row a peer deleted or overwrite a
- * peer's update.
+ * peer's update. A minted first attempt replays on a `D` for the same
+ * reason: the minted `_id` is the insert's idempotency key and the log is
+ * its dedupe record, so a `D` of it means this insert already committed.
+ * Only a caller-chosen `_id` treats a `D` as absence and re-inserts.
  */
 export const priorInsertDecision = (
   identity: InsertIdentity,
@@ -170,7 +177,7 @@ export const priorInsertDecision = (
     return "replay";
   }
   if (prior.op === "D") {
-    return "absent";
+    return identity === "minted" ? "replay" : "absent";
   }
   return identity === "minted" && insertReplaysRow(body, prior.after) ? "replay" : "exists";
 };
