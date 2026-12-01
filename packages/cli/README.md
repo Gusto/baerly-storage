@@ -15,7 +15,7 @@ Subcommands are built on [citty](https://github.com/unjs/citty). `baerly --help`
 | `baerly cost` | Class A projection and cost band for one collection ([bands](../../docs/about/cost-model.md#cli-cost-bands)). |
 | `baerly admin dump` | Canonical NDJSON dump of one collection's materialized view. |
 | `baerly admin restore` | Import `admin dump` NDJSON into a fresh or `--force`-truncated collection. |
-| `baerly admin fsck` | Read-only consistency walk; exits 4 on findings. |
+| `baerly admin fsck` | Read-only consistency walk (snapshot hash, log holes, log-body decode); exits 4 on findings. |
 | `baerly admin usage` | Node-target all-collection writes/min health check. Cloudflare usage scanning is not wired yet. |
 
 Scaffolding and bolt-on live in `@gusto/create-baerly-storage`, not in this CLI. See [`packages/create-baerly-storage/AGENTS.md`](../create-baerly-storage/AGENTS.md).
