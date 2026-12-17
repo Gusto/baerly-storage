@@ -20,7 +20,7 @@
 # replace the tag with `@sha256:...`.
 
 # ---- Build stage ----
-FROM node:26-trixie-slim AS build
+FROM node:26.15.1-trixie-slim AS build
 WORKDIR /app
 
 # Manifest first for layer-cache hits.
