@@ -32,7 +32,7 @@ Common anti-patterns that compile but are wrong:
 
 Single package, single `vite` process: `@cloudflare/vite-plugin` runs the Worker inside `workerd` alongside the SPA dev server, and `wrangler.jsonc:assets` ships the built `dist/client/` bundle next to the Worker on deploy. Same origin in dev and prod, one deploy.
 
-This starter is a generic notes app you extend with your own fields — a Cloudflare Worker wired to R2 plus a working React+Vite frontend in `src/web/` (served by the Worker via Workers Assets) with the `Note` shape declared in `baerly.config.ts`. The bare server-only version is `pnpm create @gusto/baerly-storage <app> --target=cloudflare`; this one is `--target=cloudflare --starter=react`.
+This starter is a generic notes app you extend with your own fields — a Cloudflare Worker wired to R2 plus a working React+Vite frontend in `src/web/` (served by the Worker via Workers Assets) with the `Note` shape declared in `baerly.config.ts`. The minimal version, with a small vanilla-TS page instead of React, is `pnpm create @gusto/baerly-storage <app> --target=cloudflare`; this one is `--target=cloudflare --starter=react`.
 
 Public API docs: the JSDoc on `baerly-storage`'s `Db` and `Collection` is the canonical reference; read it via your editor's TS LS, the published types, or `node_modules/@gusto/baerly-storage/dist/API.md`.
 
@@ -61,8 +61,8 @@ Public API docs: the JSDoc on `baerly-storage`'s `Db` and `Collection` is the ca
 
 | Path | What it is |
 | --- | --- |
-| `src/server/index.ts` | Server entry — `/v1/*` routing + SPA fallback via `env.ASSETS` |
-| `wrangler.jsonc` | Cloudflare Worker manifest — name, R2 binding, Assets binding, vars |
+| `src/server/index.ts` | Worker entry — `baerlyWorker(() => ({ config }))`; the platform serves the SPA per `wrangler.jsonc:assets` |
+| `wrangler.jsonc` | Cloudflare Worker manifest — name, R2 binding, assets, vars |
 | `src/web/` | React+Vite frontend. Served by the Worker via Workers Assets in production. |
 | `index.html` | SPA shell — Vite's entry point at the project root; references `/src/web/main.tsx`. |
 | `vite.config.ts` | Vite + `@vitejs/plugin-react` + `@cloudflare/vite-plugin` — runs the Worker inside `workerd` in dev |

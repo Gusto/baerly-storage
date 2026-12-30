@@ -59,10 +59,10 @@ Public API docs: the JSDoc on `baerly-storage`'s `Db` and `Collection` is the ca
 
 | Path | What it is |
 | --- | --- |
-| `src/server/index.ts` | Worker entry — `baerlyWorker((env) => ({ verifier }))` |
+| `src/server/index.ts` | Worker entry — `baerlyWorker(() => ({ config }))` |
 | `wrangler.jsonc` | Cloudflare Worker manifest — name, R2 binding, assets, vars |
 | `index.html` | SPA shell — Vite's entry point at the project root; references `/src/web/main.ts`. |
-| `src/web/main.ts` | SPA client entry — a ~17-line hello-world: reads `client.collection("notes").all()` to render a `${n} note(s)` count and an `[Add note]` button that inserts a timestamped row and re-fetches. Demonstrates both read and write paths on first load. Extend or replace; the `config`-bound `client.collection("notes")` is the typed surface (the generic on `.collection()` is the collection **name**, not the row type). Workers Assets serves the built bundle from `dist/client/`. |
+| `src/web/main.ts` | SPA client entry — a small hello-world: reads `client.collection("notes").all()` to render a `${n} note(s)` count and an `[Add note]` button that inserts a `{ body: "note" }` row and re-fetches. Demonstrates both read and write paths on first load. Extend or replace; the `config`-bound `client.collection("notes")` is the typed surface (the generic on `.collection()` is the collection **name**, not the row type). Workers Assets serves the built bundle from `dist/client/`. |
 | `vite.config.ts` | Vite + `@cloudflare/vite-plugin` — runs the Worker inside `workerd` in dev |
 | `tsconfig.json` | Root project-references stub |
 | `tsconfig.app.json` | Client TS project (`src/web/`, DOM lib) |

@@ -20,7 +20,7 @@ react-cloudflare/
 ├── CLAUDE.md                 # same content (Claude Code reads this)
 ├── src/
 │   ├── server/
-│   │   └── index.ts          # baerlyWorker((env) => ({ verifier }))
+│   │   └── index.ts          # baerlyWorker(() => ({ config }))
 │   └── web/
 │       ├── main.tsx          # React entry
 │       ├── App.tsx           # Provider + new-note form (useMutation)

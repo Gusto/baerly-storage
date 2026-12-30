@@ -32,7 +32,7 @@ Common anti-patterns that compile but are wrong:
 
 Single package, single `vite` process: `baerlyDev()` from `@gusto/baerly-storage/dev/vite` mounts the Node HTTP listener as Connect middleware on `:5173` alongside the SPA dev server, so the SPA and `/v1/*` share an origin (`http://localhost:5173`). In production the same listener serves the built SPA from `dist/client/` via the `baerlyNode({ webRoot })` option — same-origin in dev, same-origin in prod, one process, one port.
 
-This starter is a generic notes app you extend with your own fields — a Node HTTP listener wired to an S3-compatible bucket plus a working React+Vite frontend in `src/web/` (served by `baerlyNode({ webRoot })` in production) with the `Note` shape declared in `baerly.config.ts`. The bare server-only version is `pnpm create @gusto/baerly-storage <app> --target=node`; this one is `--target=node --starter=react`.
+This starter is a generic notes app you extend with your own fields — a Node HTTP listener wired to an S3-compatible bucket plus a working React+Vite frontend in `src/web/` (served by `baerlyNode({ webRoot })` in production) with the `Note` shape declared in `baerly.config.ts`. The minimal version, with a small vanilla-TS page instead of React, is `pnpm create @gusto/baerly-storage <app> --target=node`; this one is `--target=node --starter=react`.
 
 If this scaffold was created with `--with=docker`, you'll also have a multi-stage distroless `Dockerfile`, a `.dockerignore`, and a `healthcheck.js` at the project root — wired to the same `pnpm install && pnpm build && pnpm start` flow.
 
@@ -63,7 +63,7 @@ Public API docs: the JSDoc on `baerly-storage`'s `Db` and `Collection` is the ca
 
 | Path | What it is |
 | --- | --- |
-| `src/server/index.ts` | Server entry — defaults to zero-config `localFsStorage()` (persists to `./.baerly-data`); promotes to `s3Storage` (AWS) when `BUCKET` is set or `r2Storage` (Cloudflare R2) when `R2_ACCOUNT_ID` is set; composes a verifier and calls `baerlyNode({ ... }).listen(PORT)` |
+| `src/server/index.ts` | Server entry — gets storage from `./resolve-storage.ts` (`R2_ACCOUNT_ID` → Cloudflare R2, else `BUCKET` → AWS S3, else local-fs at `./.baerly-data` in local dev) and calls `baerlyNode({ config, storage, webRoot }).listen(PORT)` |
 | `src/web/` | React+Vite frontend. Served by the Node listener via `baerlyNode({ webRoot })` in production. |
 | `index.html` | SPA shell — Vite's entry point at the project root; references `/src/web/main.tsx`. |
 | `vite.config.ts` | Vite + `@vitejs/plugin-react` + `baerlyDev()` — mounts the Node HTTP listener as middleware so SPA + `/v1/*` share `:5173` in dev |
@@ -101,14 +101,25 @@ The scaffold ships `auth: "none"` so the day-1 happy path works with zero env va
 
 <!-- pattern-b:start -->
 
-**Pattern B — `auth: "shared-secret"`** (single-tenant server-to-server). No factory code changes; `baerly.config.ts` flips:
+**Pattern B — `auth: "shared-secret"`** (single-tenant server-to-server). No server code changes; `baerly.config.ts` flips:
 
 ```ts
 // baerly.config.ts
 auth: "shared-secret",     // ← flip from "none"
 ```
 
-Dev: put `SHARED_SECRET=dev-shared-secret` in `.env`. Prod: set `SHARED_SECRET` in the process environment (your PaaS / secret manager). The Node process fails closed if `auth: "shared-secret"` is set without `SHARED_SECRET` reachable from `process.env`; verify the live bucket separately with `baerly doctor --bucket=<s3-uri>`.
+Dev: put `SHARED_SECRET=dev-shared-secret` in `.env` and pass it to the dev plugin, which does not read `.env` itself:
+
+```ts
+// vite.config.ts
+import { baerlyDev, loadDevVars } from "@gusto/baerly-storage/dev/vite";
+
+const { SHARED_SECRET } = loadDevVars(".env", "SHARED_SECRET");
+// in `plugins`:
+baerlyDev({ config, secret: SHARED_SECRET }),
+```
+
+Prod: set `SHARED_SECRET` in the process environment (your PaaS / secret manager). The Node process fails closed if `auth: "shared-secret"` is set without `SHARED_SECRET` reachable from `process.env`; verify the live bucket separately with `baerly doctor --bucket=<s3-uri>`.
 
 <!-- pattern-b:end -->
 <!-- pattern-c:start -->
