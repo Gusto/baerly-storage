@@ -61,8 +61,8 @@ Public API docs: the JSDoc on `baerly-storage`'s `Db` and `Collection` is the ca
 
 | Path | What it is |
 | --- | --- |
-| `src/server/index.ts` | Server entry — defaults to zero-config `localFsStorage()` (persists to `./.baerly-data`); promotes to `s3Storage` (AWS) when `BUCKET` is set or `r2Storage` (Cloudflare R2) when `R2_ACCOUNT_ID` is set; composes a verifier and calls `baerlyNode({ ... }).listen(PORT)` |
-| `src/web/`, `index.html` | Optional SPA shell built by Vite into `dist/client/`. `src/web/main.ts` is a ~17-line hello-world: reads `client.collection("notes").all()` to render a `${n} note(s)` count and an `[Add note]` button that inserts a timestamped row and re-fetches. Demonstrates both read and write paths on first load — extend, replace, or remove the whole tree if not needed. The `config`-bound `client.collection("notes")` is the typed surface (the generic on `.collection()` is the collection **name**, not the row type). |
+| `src/server/index.ts` | Server entry — gets storage from `./resolve-storage.ts` (`R2_ACCOUNT_ID` → Cloudflare R2, else `BUCKET` → AWS S3, else local-fs at `./.baerly-data` in local dev) and calls `baerlyNode({ config, storage, webRoot }).listen(PORT)` |
+| `src/web/`, `index.html` | Optional SPA shell built by Vite into `dist/client/`. `src/web/main.ts` is a small hello-world: reads `client.collection("notes").all()` to render a `${n} note(s)` count and an `[Add note]` button that inserts a `{ body: "note" }` row and re-fetches. Demonstrates both read and write paths on first load — extend, replace, or remove the whole tree if not needed. The `config`-bound `client.collection("notes")` is the typed surface (the generic on `.collection()` is the collection **name**, not the row type). |
 | `vite.config.ts` | Vite client build — `outDir: dist/client`; `baerlyDev()` mounts the Node listener as middleware so SPA + `/v1/*` share `:5173` in dev |
 | `tsconfig.{app,server}.json` | TS project references for the client and server projects |
 | `baerly.config.ts` | App config — `app`, `tenant`, `target`, `domain`, `collections` (schemas live here). |
@@ -96,14 +96,25 @@ The scaffold ships `auth: "none"` so the day-1 happy path works with zero env va
 
 <!-- pattern-b:start -->
 
-**Pattern B — `auth: "shared-secret"`** (single-tenant server-to-server). No factory code changes; `baerly.config.ts` flips:
+**Pattern B — `auth: "shared-secret"`** (single-tenant server-to-server). No server code changes; `baerly.config.ts` flips:
 
 ```ts
 // baerly.config.ts
 auth: "shared-secret",     // ← flip from "none"
 ```
 
-Dev: put `SHARED_SECRET=dev-shared-secret` in `.env`. Prod: set `SHARED_SECRET` in the process environment (your PaaS / secret manager). The Node process fails closed if `auth: "shared-secret"` is set without `SHARED_SECRET` reachable from `process.env`; verify the live bucket separately with `baerly doctor --bucket=<s3-uri>`.
+Dev: put `SHARED_SECRET=dev-shared-secret` in `.env` and pass it to the dev plugin, which does not read `.env` itself:
+
+```ts
+// vite.config.ts
+import { baerlyDev, loadDevVars } from "@gusto/baerly-storage/dev/vite";
+
+const { SHARED_SECRET } = loadDevVars(".env", "SHARED_SECRET");
+// in `plugins`:
+baerlyDev({ config, secret: SHARED_SECRET }),
+```
+
+Prod: set `SHARED_SECRET` in the process environment (your PaaS / secret manager). The Node process fails closed if `auth: "shared-secret"` is set without `SHARED_SECRET` reachable from `process.env`; verify the live bucket separately with `baerly doctor --bucket=<s3-uri>`.
 
 <!-- pattern-b:end -->
 <!-- pattern-c:start -->

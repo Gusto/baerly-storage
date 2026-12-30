@@ -21,7 +21,7 @@ minimal-cloudflare/
 ├── CLAUDE.md                 # same content (Claude Code reads this)
 ├── src/
 │   ├── server/
-│   │   └── index.ts          # baerlyWorker((env) => ({ verifier }))
+│   │   └── index.ts          # baerlyWorker(() => ({ config }))
 │   └── web/
 │       └── main.ts           # SPA client entry — Workers Assets serves the build
 └── README.md
