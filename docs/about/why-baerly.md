@@ -3,7 +3,7 @@ title: Why baerly-storage
 audience: product
 summary: >
   The six things baerly-storage is built to be — legible to LLMs and safe to hand off, data in your bucket, no new vendor, no resident service, idle-to-zero cost, and a mechanical exit.
-last-reviewed: 2026-07-01
+last-reviewed: 2026-12-30
 tags: [positioning, product]
 related: [thesis.md, alternatives.md, workload-fit.md, cost-model.md]
 ---
