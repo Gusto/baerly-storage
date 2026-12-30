@@ -1,14 +1,5 @@
 [
   {
-    "id": "audit-picomatch-GHSA-fc5q-39xc-vjpf",
-    "kind": "audit-ignore",
-    "files": ["pnpm-workspace.yaml"],
-    "subject": "GHSA-fc5q-39xc-vjpf",
-    "reason": "picomatch <= 4.0.7 ReDoS-class advisory with no patched release. Reached through vite (a peer of the published package, so user-side) and remark-cli's chokidar. Nothing we ship bundles picomatch.",
-    "revisit": "A picomatch release above 4.0.7 exists (`pnpm view picomatch version`). Then bump or override it and drop the ignore.",
-    "expires": "2026-12-17"
-  },
-  {
     "id": "pin-lefthook-2.2.1",
     "kind": "pin",
     "files": ["package.json"],
