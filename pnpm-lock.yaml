@@ -222,7 +222,7 @@ importers:
         version: 0.5.0(vitest@5.1.0)
       '@hono/node-server':
         specifier: ^2.1.8
-        version: 2.1.8(hono@4.13.19)
+        version: 2.1.8(hono@4.13.26)
       '@stryker-mutator/core':
         specifier: 10.1.1
         version: 10.1.1(@types/node@26.6.6)
@@ -500,7 +500,7 @@ importers:
         version: link:../server
       '@hono/node-server':
         specifier: ^2.1.8
-        version: 2.1.8(hono@4.13.19)
+        version: 2.1.8(hono@4.13.26)
       '@rgrove/parse-xml':
         specifier: 5.2.0
         version: 5.2.0
@@ -509,7 +509,7 @@ importers:
         version: 1.0.20
       hono:
         specifier: ^4.13.19
-        version: 4.13.19
+        version: 4.13.26
 
   packages/cli:
     dependencies:
@@ -572,7 +572,7 @@ importers:
         version: link:../server
       '@hono/node-server':
         specifier: ^2.1.8
-        version: 2.1.8(hono@4.13.19)
+        version: 2.1.8(hono@4.13.26)
       vite:
         specifier: ^8.0.0
         version: 8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(yaml@2.9.1)
@@ -589,7 +589,7 @@ importers:
         version: 2.4.2
       hono:
         specifier: ^4.13.19
-        version: 4.13.19
+        version: 4.13.26
       jose:
         specifier: ^6.2.17
         version: 6.2.17
@@ -2911,6 +2911,7 @@ packages:
   dts-resolver@3.0.0:
     resolution: {integrity: sha512-1T1f+z+4tl9XD+m+0HBgWoL/nm0bOIffyWaUuUSBlFg/86IWvfx+wjNaO/ybU0AJzG9/Mi5hBUgGV6zCmWEN7Q==}
     engines: {node: ^22.18.0 || >=24.0.0}
+    deprecated: 'Deprecated: oxc-resolver now has a built-in .d.ts resolver. Use ResolverFactory#resolveDtsSync from oxc-resolver >= 11.25.0 instead. See https://github.com/sxzz/dts-resolver#migration'
     peerDependencies:
       oxc-resolver: '>=11.0.0'
     peerDependenciesMeta:
@@ -3133,8 +3134,8 @@ packages:
   highlight.js@10.7.3:
     resolution: {integrity: sha512-tzcUFauisWKNHaRkN4Wjl/ZA07gENAjFl3J/c480dprkGTg5EQstgaNFqBfUqCq54kZRIEcreTsAgF/m2quD7A==}
 
-  hono@4.13.19:
-    resolution: {integrity: sha512-KmXvQAXwcAHV+muzbIwoJ23niEB5nMoDVr9WcRkU8mvjUECm/1+7v4Jgp7P7a+H6MLFrh+vXrGonGrGS+RQfkA==}
+  hono@4.13.26:
+    resolution: {integrity: sha512-VHFrQfA69ha3J0bpxZ0P0GgoKVv6vMH6kmhYC5jmWfRrDt3z5GspR7UrCSyDAc63reI9VvsfdWvPUXjzNU3xYQ==}
     engines: {node: '>=16.9.0'}
 
   hosted-git-info@7.0.2:
@@ -5204,9 +5205,9 @@ snapshots:
       fast-check: 4.10.2
       vitest: 5.1.0(@types/node@26.6.6)(@vitest/coverage-v8@5.1.0)(happy-dom@21.0.4)(vite@8.3.8(@types/node@26.6.6)(esbuild@0.28.2)(yaml@2.9.1))
 
-  '@hono/node-server@2.1.8(hono@4.13.19)':
+  '@hono/node-server@2.1.8(hono@4.13.26)':
     dependencies:
-      hono: 4.13.19
+      hono: 4.13.26
 
   '@iconify/types@2.0.0': {}
 
@@ -6873,7 +6874,7 @@ snapshots:
 
   highlight.js@10.7.3: {}
 
-  hono@4.13.19: {}
+  hono@4.13.26: {}
 
   hosted-git-info@7.0.2:
     dependencies:
