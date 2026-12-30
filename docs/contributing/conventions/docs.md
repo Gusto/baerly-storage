@@ -14,7 +14,7 @@ Conventions for content under `docs/`.
 ## Source of truth
 
 - Prose in `docs/` is hand-written. `docs/spec/attachments/**` is the carve-out for regenerated benchmark evidence and is intentionally treated as unformatted data.
-- Public API type/hover docs live as JSDoc on `packages/server/src/db.ts` and `packages/server/src/collection.ts`. IDE hover and `tsc` consume those directly.
+- Public API type/hover docs live as JSDoc on `packages/server/src/db.ts` (`Db`) and `packages/protocol/src/collection-api.ts` (`Collection`, `Query`). IDE hover and `tsc` consume those directly.
 - The curated installed quick reference lives at `packages/server/API.md` and is copied to `node_modules/@gusto/baerly-storage/dist/API.md` at build time. Keep it aligned with JSDoc and the exported `.d.ts` surface; it is the first file headless agents are expected to read.
 
 ## Style
@@ -44,7 +44,7 @@ Specs and ADRs carry a `doc_type:` frontmatter field recording their role (`curr
 | New developer setup step | `docs/contributing/development.md` |
 | New extension pattern | `docs/contributing/extending.md` |
 | Protocol change | `docs/spec/sync-protocol.md` (and a coverage entry in `docs/spec/causal-consistency-checking.md`) |
-| New `Db.create` / `Collection<T>` option | JSDoc on the param in `packages/server/src/db.ts` or `packages/server/src/collection.ts` |
+| New `Db.create` / `Collection<T>` option | JSDoc on the param in `packages/server/src/db.ts` or `packages/protocol/src/collection-api.ts` |
 
 ## Pinned phrases
 

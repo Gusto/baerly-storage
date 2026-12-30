@@ -91,7 +91,7 @@ pnpm lint             # oxlint
 pnpm build       # rolldown bundle to dist/ (index.js + index.d.ts)
 ```
 
-Public-API documentation lives as JSDoc on `packages/server/src/db.ts` and `packages/server/src/collection.ts`. IDE hover and `tsc` consume it directly. The curated installed quick reference source is `packages/server/API.md`, copied to `dist/API.md` at build time. Keep both aligned with the exported `.d.ts` surface.
+Public-API documentation lives as JSDoc on `packages/server/src/db.ts` (`Db`) and `packages/protocol/src/collection-api.ts` (`Collection`, `Query`). IDE hover and `tsc` consume it directly. The curated installed quick reference source is `packages/server/API.md`, copied to `dist/API.md` at build time. Keep both aligned with the exported `.d.ts` surface.
 
 ## The verification ritual
 

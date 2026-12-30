@@ -6,7 +6,7 @@
 
 ## Verbs
 
-The static-import closure (`src/baerly.ts:25-59`) reaches _only_ `citty` + `bin-runner.ts`. Every verb below is reached via a `() => import("./x.ts").then(m => m.x)` factory — the dispatched module's transitive imports are evaluated lazily.
+`src/baerly.ts` statically imports only `citty`, `bin-runner.ts` and the root `package.json` version; `bin-runner.ts` adds `output.ts` and `@baerly/protocol`. Every verb below is reached via a `() => import("./x.ts").then(m => m.x)` factory — the dispatched module's transitive imports are evaluated lazily.
 
 | Verb | Module | Role |
 | --- | --- | --- |
@@ -37,13 +37,13 @@ Two consumers, one source of truth:
 - `packages/cli/src/deploy/cloudflare.ts` — patches `wrangler.jsonc` before `wrangler deploy` to ensure R2 binding + `vars` are present.
 - `packages/create-baerly-storage/src/bolt-on.ts` — patches the same file when `pnpm create @gusto/baerly-storage .` runs inside an existing Worker project.
 
-`renderWorkerEntrySnippet` (the worker-entry snippet template) used to live here too, behind `@baerly/cli/init-snippet`. It only ever had one consumer (`create-baerly-storage`'s bolt-on), so it now lives at `packages/create-baerly-storage/src/init-snippet.ts`. The deployed `baerly` CLI never renders user-facing code snippets.
+`renderWorkerEntrySnippet` (the worker-entry snippet template) lives at `packages/create-baerly-storage/src/init-snippet.ts`, its only consumer. The deployed `baerly` CLI never renders user-facing code snippets.
 
 ## Bundle policy
 
 `dist/baerly.js` is **intentionally unbudgeted** — it is absent from `bundle-sizes.json`. Reason: static-import closure is ~28 KiB regardless of how much each verb pulls, citty-style lazy dispatch is the load-bearing discipline, and the bin runs on dev machines / CI where cold-start size is not a useful signal.
 
-What _is_ budgeted there is a behavioural guard: `BUNDLED_OPTIONAL_PEERS` walks `dist/baerly.js` to ensure `@rgrove/parse-xml` and `aws4fetch` are bundled, not live-imported (the agent-struggle #14 regression class).
+What _is_ budgeted there is a behavioural guard: `BUNDLED_OPTIONAL_PEERS` walks `dist/baerly.js` to ensure `@rgrove/parse-xml` and `aws4fetch` are bundled, not live-imported.
 
 Anti-patterns to flag in review:
 
@@ -53,6 +53,6 @@ Anti-patterns to flag in review:
 ## When iterating
 
 - `pnpm verify:agent` after a verb edit — typecheck + lint catch most regressions; the verb's own `*.test.ts` is the next gate.
-- After touching `src/baerly.ts` or any new static import, run `pnpm test:agent tests/integration/bundle-size.test.ts` — that is where the `BUNDLED_OPTIONAL_PEERS` guard lives. `pnpm bundle-sizes` will NOT catch a regression here: `dist/baerly.js` is absent from `bundle-sizes.json`, so the delta gate never measures it.
+- After touching `src/baerly.ts` or any new static import, run `pnpm build:agent && pnpm test:agent tests/integration/bundle-size.test.ts` — that is where the `BUNDLED_OPTIONAL_PEERS` guard lives. `pnpm bundle-sizes` will NOT catch a regression here: `dist/baerly.js` is absent from `bundle-sizes.json`, so the delta gate never measures it.
 - `pnpm bundle-sizes` self-builds and gates every snapshot entry, printing only violations (or `ok (N entries)`). Add `--report` for `BUNDLE_SIZE <entry> raw=…(+Δ,+Δ%) gz=…` on every entry. Don't pipe through `tail`/`head`; output is already compact.
 - The worktree-bootstrap dance matters here: `pnpm worktree:bootstrap` rebuilds `dist/baerly.js`, which is what every example's `node_modules/.bin/baerly` symlinks to. Without it, `pnpm baerly <verb>` from an example dir resolves to a missing file.
