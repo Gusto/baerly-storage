@@ -43,11 +43,11 @@ When `pnpm create @gusto/baerly-storage@latest .` is run inside a directory that
 
 **Orchestrator (`src/bolt-on.ts`, `boltOnExistingWrangler`):** Reads `wrangler.jsonc` via `readWranglerName` + `readWranglerMain` from `@baerly/cli/wrangler-patch`, then runs five core writes in order — each gated on skip-if-exists or merge-if-present semantics. The CLI also passes `agentRules: true` by default, so a managed agent-rules block is created, appended, or replaced unless the user passes `--no-agent-rules`.
 
-1. `wrangler.jsonc` — `patchWranglerJsonc` merges R2 binding + four `vars`.
+1. `wrangler.jsonc` — `patchWranglerJsonc` merges R2 binding + the `APP` and `TENANT` `vars`.
 2. `.dev.vars` — created with `SHARED_SECRET=dev-shared-secret`; skipped if already exists.
 3. `.gitignore` — appends `.dev.vars` unless a covering pattern exists.
 4. `baerly.config.ts` — written if absent; `--force` overwrites.
-5. `package.json` — appends `baerly-storage` to `dependencies` if absent.
+5. `package.json` — appends `@gusto/baerly-storage` to `dependencies` if absent.
 
 Returns `BoltOnResult` containing `app`, `tenant`, `changes` (human- readable list), `snippet` (the worker-entry snippet text), `snippetTarget` (path from `wrangler.jsonc:main`), and `nextSteps`.
 

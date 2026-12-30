@@ -88,5 +88,5 @@ For a batch of independent rows done by several workers:
 4. An independent reviewer reads the branch diffs, not the coordinator's conclusions. Fix findings in the owning layer before `link`.
 5. Do not let workers merge. The coordinator links, waits for CI, and merges on the owner's go.
 6. A reviewer never checks out or switches branches in the main checkout or in a worker's worktree. Use a throwaway scratch worktree and diff against backup refs while the assembler rebases.
-7. Before rewriting a worker's branches, the assembler detaches that worker's worktree and creates a `bak/<tag>-<branch>` backup branch. Use branches, not tags: tags get pruned.
+7. Before rewriting a worker's branches, the assembler detaches that worker's worktree and creates a `backup/<tag>-<branch>` backup branch. Use branches, not tags: tags get pruned.
 8. Growth that passes the bundle-size tolerance at one layer can surface at a higher layer, so expect a cumulative `--write` rebaseline above it; never hand-merge `bundle-sizes.json`.
